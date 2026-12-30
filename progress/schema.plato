@@ -1,0 +1,830 @@
+scalar NZD = Currency(format: "$1,000.00")
+
+"""Maintains counterparty and contract contact details without commercial approval authority."""
+role OfficeAdmin
+
+"""Prepares items, draft claims and variation pricing without sending or approval authority."""
+role QuantitySurveyor
+
+"""Sends billing documents and prepares payment schedules."""
+role Accounts
+
+"""Records site issues without changing claim amounts or approvals."""
+role SiteWorker
+
+"""Reads the billing register without changing it."""
+role Auditor
+
+"""The workspace's built-in role for its administrators, re-declared so the
+schema can name it: they run the built-in record edits and the setup
+actions naming them."""
+role Admin
+
+"""Roles do not inherit, so a manager who also keys in claims holds both
+Manager and Member."""
+role Manager
+
+role Member
+
+role XeroSyncRole
+
+"""Records change only through the actions each model declares: the built-in
+create, update and delete are the administrators'."""
+model Record {
+  create by Admin
+  update by Admin
+  delete by Admin
+}
+
+model User {
+  @icon("id-card")
+
+  fields {
+    identity Identity @unique
+    name String? @title
+    email String?
+  }
+
+  actions {
+    """Admin can update anyone; no self-update yet."""
+    update updateUser(id) with (name, email) by Admin
+  }
+
+  reads {
+    Manager, Auditor
+  }
+}
+
+model Address {
+  fields {
+    line1 String
+    line2 String?
+    suburb String?
+    state String?
+  }
+
+  actions {
+    update updateAddress(id) with (line1, line2, suburb, state) by Manager, OfficeAdmin
+  }
+
+  reads {
+    Manager, Auditor, OfficeAdmin, QuantitySurveyor, Accounts
+  }
+}
+
+model XeroConnection {
+  @icon("plug")
+
+  fields {
+    tenantId String @title
+  }
+
+  actions {
+    update updateXeroConnection(id) with (tenantId) by Admin
+  }
+
+  reads {
+    Manager, Auditor
+  }
+}
+
+model TaxRate {
+  @icon("percent")
+
+  fields {
+    name String
+    rate Decimal
+  }
+
+  actions {
+    create createTaxRate(id, name, rate) by Admin
+    update updateTaxRate(id) with (name, rate) by Admin
+  }
+
+  reads {
+    """Members pick a claim's tax rate, and its lines' tax is worked out from it."""
+    Manager, Auditor, QuantitySurveyor, Accounts, Member
+    """Syncing a claim to Xero sends its tax, worked out from its rate."""
+    XeroSyncRole
+  }
+}
+
+model Business extends Address {
+  @comments
+  @icon("building")
+
+  fields {
+    name String @title
+    legalName String?
+    gstNumber String?
+    """Free-text background on this counterparty: who to deal with, history, quirks."""
+    notes Document?
+  }
+
+  actions {
+    create createBusiness(id, name, legalName, gstNumber, line1, line2, suburb, state) by Manager, OfficeAdmin
+    update updateBusiness(id) with (name, legalName, gstNumber, line1, line2, suburb, state, notes) by Manager, OfficeAdmin
+  }
+
+  reads {
+    Manager, Auditor, OfficeAdmin, QuantitySurveyor, Accounts
+  }
+}
+
+model BusinessSelf extends Business {
+  fields {
+    isSelf Boolean
+    logo Image?
+  }
+
+  actions {
+    create createSelfBusiness(id, name, legalName, gstNumber, line1, line2, suburb, state) by Manager {
+      isSelf = true
+    }
+    update updateSelfBusiness(id) with (name, legalName, gstNumber, line1, line2, suburb, state) by Manager
+    update updateImage(id) with (logo) by Admin
+  }
+
+  reads {
+    Manager, Auditor, OfficeAdmin, QuantitySurveyor, Accounts
+  }
+}
+
+"""A construction contract between two parties"""
+model Contract {
+  @comments
+  @icon("scroll-text")
+
+  """The supplier's people, who claim against this contract."""
+  role Claimant managed by Manager
+
+  fields {
+    siteName String
+    startDate Date?
+    line1 String?
+    line2 String?
+    suburb String?
+    state String?
+    """Set when the contract is archived; null means active"""
+    archivedAt Date?
+    """Site notes: access, contacts, conditions, anything the job runs on."""
+    notes Document?
+    """The agreed scope, kept beside the contract rather than in a separate file."""
+    scopeOfWorks Document?
+    """The signed contract, drawings and specifications the job is priced from."""
+    contractDocuments File[]
+
+    """The quoted value of every item on this contract."""
+    quotedTotal NZD? @computed(sum(items.quotedAmount))
+  }
+
+  actions {
+    create createContract(id, siteName, startDate, line1, line2, suburb, state) by Manager
+    update updateContract(id) with (siteName, startDate, line1, line2, suburb, state, notes, scopeOfWorks, contractDocuments) by Manager
+
+    update archive(id) where (archivedAt == null) by Manager {
+      archivedAt = ctx.now
+    }
+
+    update unarchive(id) where (archivedAt != null) by Manager {
+      archivedAt = null
+    }
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts
+  }
+}
+
+"""What a claimant sees of a contract they claim against: its site, start, scope and documents."""
+model ContractPortal derives Contract {
+  @comments
+  @icon("scroll-text")
+
+  fields {
+    siteName String = base.siteName @title
+    startDate Date? = base.startDate
+    scopeOfWorks Document? = base.scopeOfWorks
+    contractDocuments File[] = base.contractDocuments
+  }
+
+  reads {
+    base.Claimant
+  }
+}
+
+model ContractContact {
+  @unique(contract, email)
+
+  fields {
+    contract Contract @cascade
+    email String
+  }
+
+  actions {
+    create createContractContact(contract, email) by Manager, OfficeAdmin
+    update updateContractContact(id) with (email) by Manager, OfficeAdmin
+  }
+
+  reads {
+    Manager, Auditor, OfficeAdmin, QuantitySurveyor, Accounts
+  }
+}
+
+model SalesContract extends Contract {
+  fields {
+    customer Business
+    supplier Business
+    parent PurchaseContract?
+  }
+
+  actions {
+    create createSalesContract(id, siteName, startDate, line1, line2, suburb, state, customer, supplier) by Manager
+    update updateSalesContract(id) with (siteName, startDate, line1, line2, suburb, state, customer, supplier, parent) by Manager
+    update updateCustomer(id) with (customer, supplier, parent) by Manager
+    update setParent(id) with (parent) by Manager
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts
+  }
+}
+
+model PurchaseContract extends Contract {
+  fields {
+    supplier Business
+  }
+
+  actions {
+    create createPurchaseContract(id, siteName, startDate, line1, line2, suburb, state, supplier) by Manager
+    update updateSupplier(id) with (supplier) by Manager
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts
+  }
+}
+
+model Item {
+  @icon("list")
+
+  fields {
+    contract Contract @relation("items") @cascade
+    type enum { BaseContract Variation Materials MaterialsOffsite MaterialsOnsite Provisional Retention Margin }
+    title String
+    quotedAmount NZD
+
+    """Claimed against this item so far, across every claim."""
+    claimedToDate NZD? @computed(sum(lines.amount))
+  }
+
+  actions {
+    create createItem(id, contract, type, title, quotedAmount) by Member, QuantitySurveyor
+    update updateItem(id) with (type, title, quotedAmount) by Member, QuantitySurveyor
+    delete deleteItem(id) by Member, QuantitySurveyor
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, Member
+  }
+}
+
+"""A progress claim (invoice) against a contract"""
+model Claim {
+  @comments
+  @icon("receipt")
+  @unique(contract, number)
+
+  fields {
+    contract Contract
+    """Sequential claim number within the contract"""
+    number Int
+
+    """Timestamp when the claim was first sent to the client"""
+    sentAt DateTime?
+    """Timestamp of the most recent send or resend"""
+    lastSentAt DateTime?
+
+    """Set when schedule creation begins; locks the claim for editing"""
+    scheduledAt DateTime?
+    """Set when the claim is voided; prevents further mutations"""
+    voidedAt DateTime?
+
+    openedByRecipientAt DateTime?
+
+    issueDate Date?
+    periodFrom Date?
+    periodTo Date?
+    dueDate Date?
+
+    purchaseOrderRef String?
+    paymentInstructions String?
+
+    taxRate TaxRate?
+    """Its tax rate's rate, which its lines' tax is worked out from."""
+    taxRateValue Decimal? @computed(taxRate.rate)
+
+    """Working notes on this claim: what was measured, what is disputed."""
+    notes Document?
+    """The claim as issued or received: the PDF or invoice this record was keyed from."""
+    sourceDocument File?
+    """Progress photos, measurements and invoices that back up the claimed amounts."""
+    supportingDocuments File[]
+
+    """Sum of this claim's line amounts, derived on read"""
+    total NZD @computed(sum(lines.amount))
+    """Sum of this claim's line tax amounts, derived on read"""
+    taxTotal NZD @computed(sum(lines.tax))
+  }
+
+  actions {
+    # Draft lifecycle
+    create createClaim(id, contract, number) by Member, contract.Claimant, QuantitySurveyor
+
+    update updateClaimDraft(id) with (issueDate, periodFrom, periodTo, dueDate, purchaseOrderRef, paymentInstructions, taxRate, notes, sourceDocument, supportingDocuments) where (((sentAt == null) && (voidedAt == null)) && (scheduledAt == null)) by Member, QuantitySurveyor
+
+    delete deleteClaimDraft(id) where (((sentAt == null) && (voidedAt == null)) && (scheduledAt == null)) by Member, QuantitySurveyor
+
+    # Sending
+    update sendClaim(id) where ((sentAt == null) && (voidedAt == null)) by Manager, Accounts {
+      sentAt = ctx.now
+      lastSentAt = ctx.now
+    }
+
+    update resendClaim(id) where ((sentAt != null) && (voidedAt == null)) by Manager, Accounts {
+      lastSentAt = ctx.now
+    }
+
+    # Voiding
+    update voidClaim(id) where ((sentAt != null) && (voidedAt == null)) by Manager {
+      voidedAt = ctx.now
+    }
+
+    """Re-open an already-sent claim back into draft state (preserves claim number).
+    Note: you may later introduce a ClaimRevision model for PDF “previous claim revision” references."""
+    update redraftClaim(id) where (((sentAt != null) && (voidedAt == null)) && (scheduledAt == null)) by Manager {
+      sentAt = null
+      lastSentAt = null
+    }
+
+    """Two-phase schedule locking (because actions cannot mutate related entities yet).
+    Phase 1: mark the claim as scheduled/locked."""
+    update markScheduled(id) where ((scheduledAt == null) && (voidedAt == null)) by Manager, Accounts {
+      scheduledAt = ctx.now
+    }
+
+    """Phase 2: allow unlocking if schedule creation is abandoned (optional, but useful operationally)."""
+    update unmarkScheduled(id) where ((scheduledAt != null) && (voidedAt == null)) by Manager, Accounts {
+      scheduledAt = null
+    }
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, Member
+  }
+}
+
+model ClaimXero extends Claim {
+  @unique(connection, xeroInvoiceId)
+
+  fields {
+    xeroInvoiceId String
+    connection XeroConnection
+    lastSyncedAt DateTime?
+    lastSyncError String?
+  }
+
+  actions {
+    update updateXeroSyncState(id) with (lastSyncedAt, lastSyncError) by XeroSyncRole
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, XeroSyncRole
+  }
+}
+
+"""What a claimant sees of a claim on their contract: its number, dates and the documents behind it, not its working notes or totals."""
+model ClaimPortal derives Claim {
+  @comments
+  @icon("receipt")
+
+  fields {
+    label String = "Claim #" + base.number @title
+    contract ContractPortal = base.contract
+    number Int = base.number
+    sentAt DateTime? = base.sentAt
+    issueDate Date? = base.issueDate
+    periodFrom Date? = base.periodFrom
+    periodTo Date? = base.periodTo
+    dueDate Date? = base.dueDate
+    sourceDocument File? = base.sourceDocument
+    supportingDocuments File[] = base.supportingDocuments
+  }
+
+  reads {
+    base.contract.Claimant
+  }
+}
+
+"""A payment schedule (response to a claim, adjusting amounts)"""
+model Schedule {
+  @comments
+  @icon("file-check")
+
+  fields {
+    claim Claim @unique @cascade
+    """Timestamp when the schedule was first sent"""
+    sentAt DateTime?
+    """Timestamp of the most recent send or resend"""
+    lastSentAt DateTime?
+    referenceCode String?
+    """Reasoning behind the adjustments, beside the per-line reasons."""
+    notes Document?
+    """Evidence for the assessment: site photos, measurements, backcharge records."""
+    supportingDocuments File[]
+
+    """Amount assessed across this schedule's adjustment lines."""
+    total NZD? @computed(sum(lines.amount))
+    taxTotal NZD? @computed(sum(lines.tax))
+    number Int @sequence
+  }
+
+  actions {
+    """NOTE: Caller should have already executed Claim.markScheduled(claimId) first."""
+    create createSchedule(claim, referenceCode) where ((claim.scheduledAt != null) && (claim.voidedAt == null)) by Manager, Accounts
+
+    update updateSchedule(id) with (referenceCode, notes, supportingDocuments) where (sentAt == null) by Manager, Accounts
+
+    update sendSchedule(id) where (sentAt == null) by Manager, Accounts {
+      sentAt = ctx.now
+      lastSentAt = ctx.now
+    }
+
+    update resendSchedule(id) where (sentAt != null) by Manager, Accounts {
+      lastSentAt = ctx.now
+    }
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts
+  }
+}
+
+model ScheduleNote {
+  fields {
+    schedule Schedule @cascade
+    content String
+    number Int @sequence
+  }
+
+  actions {
+    create createScheduleNote(schedule, content) by Manager, Accounts
+    update updateScheduleNote(id) with (content) by Manager, Accounts
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts
+  }
+}
+
+"""A line item on a claim, representing a billable amount: one per item."""
+model Line {
+  @id(claim, item)
+
+  fields {
+    name String
+    claim Claim @relation("lines") @cascade
+    item Item @relation("lines")
+
+    """Amount in cents (NZD)"""
+    amount NZD
+    """Tax amount, auto-calculated from amount and tax rate"""
+    tax NZD
+
+    group String?
+
+    """Unit price in cents (NZD)"""
+    unitPrice NZD
+    """Total price in cents (NZD)"""
+    totalPrice NZD
+    reference String?
+    """True if this line reverses a previous claim amount"""
+    isReversal Boolean
+
+    """Inferred quantity based on totalPrice and unitPrice"""
+    quantity Decimal @computed((unitPrice == 0) ? 0 : round(totalPrice / unitPrice, 4))
+  }
+
+  actions {
+    create createLineDraft(id, claim, item, amount, reference) where (((claim.sentAt == null) && (claim.voidedAt == null)) && (claim.scheduledAt == null)) by Member, QuantitySurveyor {
+      name = item.title
+      tax = (claim.taxRateValue == null) ? 0 : round(amount * claim.taxRateValue)
+      unitPrice = amount
+      totalPrice = amount
+      group = item.type
+      isReversal = false
+    }
+
+    update updateLineDraft(id) with (amount, reference) where (((claim.sentAt == null) && (claim.voidedAt == null)) && (claim.scheduledAt == null)) by Member, QuantitySurveyor {
+      name = item.title
+      tax = (claim.taxRateValue == null) ? 0 : round(amount * claim.taxRateValue)
+      unitPrice = amount
+      totalPrice = amount
+      group = item.type
+      isReversal = false
+    }
+
+    delete deleteLineDraft(id) where (((claim.sentAt == null) && (claim.voidedAt == null)) && (claim.scheduledAt == null)) by Member, QuantitySurveyor
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, Member
+    """Syncing a claim to Xero sends its lines, so its totals add up there too."""
+    XeroSyncRole
+  }
+}
+
+"""A line in a payment schedule (an adjustment to a claim). Its claim is its
+schedule's, and it is not a Line: a claim keeps one Line per item, which its
+schedule's lines adjust."""
+model ScheduleLine {
+  fields {
+    name String
+    schedule Schedule @relation("lines") @cascade
+    item Item
+
+    """Amount in cents (NZD)"""
+    amount NZD
+    """Tax amount, auto-calculated from amount and tax rate"""
+    tax NZD
+
+    group String?
+
+    """Unit price in cents (NZD)"""
+    unitPrice NZD
+    """Total price in cents (NZD)"""
+    totalPrice NZD
+    reference String?
+    """True if this line reverses a previous claim amount"""
+    isReversal Boolean
+    reason String?
+
+    """Inferred quantity based on totalPrice and unitPrice"""
+    quantity Decimal @computed((unitPrice == 0) ? 0 : round(totalPrice / unitPrice, 4))
+  }
+
+  actions {
+    """Only editable while the schedule is a draft."""
+    update updateDraftScheduleLine(id) with (item, amount, name, unitPrice, totalPrice, reference, isReversal, group, reason) where (schedule.sentAt == null) by Member, QuantitySurveyor
+
+    delete deleteDraftScheduleLine(id) where (schedule.sentAt == null) by Member, QuantitySurveyor
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, Member
+  }
+}
+
+model Issue {
+  @comments
+  @icon("circle-alert")
+
+  fields {
+    title String
+    """What happened, in full: the issue's body rather than a one-line summary."""
+    description Document?
+    """Site photos and correspondence showing what happened."""
+    photos File[]
+  }
+
+  actions {
+    create createIssue(title) by Member, SiteWorker
+    update updateIssue(id) with (title, description, photos) by Member, SiteWorker
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, Member, SiteWorker
+  }
+}
+
+"""A contract variation (change order) linked to an issue"""
+model Variation {
+  @comments
+  @icon("file-pen")
+
+  fields {
+    issue Issue
+    dueAt DateTime?
+
+    """Whether the variation is still editable by the contractor"""
+    editable Boolean @default(true)
+
+    scheduleImpact String?
+    scheduleImpactDays Int?
+    otherImpact String?
+    """Instructions, drawings and pricing backup for the change."""
+    supportingDocuments File[]
+
+    """Sum of this variation's line amounts, derived on read"""
+    total NZD? @computed(sum(lines.amount))
+    number Int @sequence
+  }
+
+  actions {
+    create createVariation(issue, dueAt, editable, scheduleImpact, scheduleImpactDays, otherImpact) by Member, QuantitySurveyor
+    update updateVariation(id) with (dueAt, scheduleImpact, scheduleImpactDays, otherImpact, supportingDocuments) by Member, QuantitySurveyor
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, Member
+  }
+}
+
+model VariationLine {
+  fields {
+    variation Variation @relation("lines") @cascade
+    item Item
+    amount NZD
+    number Int @sequence
+  }
+
+  actions {
+    create createVariationLine(variation, item, amount) where (variation.editable) by Member, QuantitySurveyor
+    update updateVariationLine(id) with (item, amount) where (variation.editable) by Member, QuantitySurveyor
+    delete deleteVariationLine(id) where (variation.editable) by Member, QuantitySurveyor
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts, Member
+  }
+}
+
+model VariationApproval {
+  fields {
+    variation Variation @cascade
+    by User
+    at DateTime @default(ctx.now)
+    number Int @sequence
+  }
+
+  actions {
+    create approveVariation(variation, by) where (variation.editable == false) by Manager
+    delete revokeVariationApproval(id) where (variation.editable == false) by Manager
+  }
+
+  reads {
+    Manager, Auditor, QuantitySurveyor, Accounts
+  }
+}
+
+# A view whose root is a model becomes a tab on that model's list, so each one
+# below narrows to a state worth switching between. A view that only re-sorts
+# shows the same rows as All and reads as a broken tab.
+
+view Active for Manager @layout("tree", Item.contract) {
+  Contract @where(archivedAt == null) @orderBy(siteName) {
+    siteName
+    SalesContract {
+      customer {
+        name
+      }
+      supplier {
+        name
+      }
+    }
+  }
+}
+
+view Archived {
+  Contract @where(archivedAt != null) @orderBy(siteName) {
+    siteName
+    SalesContract {
+      customer {
+        name
+      }
+      supplier {
+        name
+      }
+    }
+  }
+}
+
+view Draft for QuantitySurveyor @layout("table") {
+  Claim @where(sentAt == null) @orderBy(createdAt: desc) {
+    number
+    total: lines @sum(amount)
+    lineCount: lines @where(isReversal == false) @count @suffix("lines", singular: "line")
+    contract! @where(archivedAt == null) {
+      siteName
+      SalesContract! {
+        customer {
+          name
+        }
+      }
+    }
+  }
+}
+
+view Sent for Accounts @layout("table") {
+  Claim @where((sentAt != null) && (voidedAt == null)) @orderBy(sentAt: desc) {
+    number
+    total: lines @sum(amount)
+    lineCount: lines @where(isReversal == false) @count @suffix("lines", singular: "line")
+    contract! @where(archivedAt == null) {
+      siteName
+      SalesContract! {
+        customer {
+          name
+        }
+      }
+    }
+  }
+}
+
+"""Claims on the day each falls due. A draft moves by drag, through
+`updateClaimDraft`; once a claim is sent or scheduled its due date is fixed,
+and a drag is refused."""
+view PaymentsDue @layout("calendar", date: dueDate) {
+  Claim @where(voidedAt == null) @orderBy(dueDate) {
+    number
+    dueDate
+    sentAt
+    total: lines @sum(amount)
+    contract {
+      siteName
+    }
+  }
+}
+
+view Voided {
+  Claim @where(voidedAt != null) @orderBy(createdAt: desc) {
+    number
+    total: lines @sum(amount)
+    lineCount: lines @where(isReversal == false) @count @suffix("lines", singular: "line")
+    contract! @where(archivedAt == null) {
+      siteName
+      SalesContract! {
+        customer {
+          name
+        }
+      }
+    }
+  }
+}
+
+view DraftSchedules {
+  Schedule @where(sentAt == null) @orderBy(createdAt: desc) {
+    referenceCode
+    createdAt
+    total
+    taxTotal
+    claim! @where(voidedAt == null) {
+      number
+      contract {
+        siteName
+      }
+    }
+  }
+}
+
+view SentSchedules {
+  Schedule @where(sentAt != null) @orderBy(sentAt: desc) {
+    referenceCode
+    sentAt
+    total
+    taxTotal
+    claim {
+      number
+      contract {
+        siteName
+      }
+    }
+  }
+}
+
+view Progress on Contract {
+  Line @where(claim.contract == record) {
+    amount
+    @row item: Item @where(contract == record) {
+      title
+      quotedAmount
+      claimedToDate
+    }
+    @col claim: Claim @where(contract == record) @orderBy(number) {
+      number
+      total
+    }
+  }
+}
+
+view ClaimPeriods @layout("timeline", start: periodFrom, end: periodTo, zoom: "quarter") {
+  Claim @where(voidedAt == null) @orderBy(periodFrom) {
+    number
+    contract {
+      siteName
+    }
+    periodFrom
+    periodTo
+    dueDate
+  }
+}

@@ -1,0 +1,1162 @@
+scalar NZD = Currency(format: "$1,000.00")
+
+# Roles are independent relay memberships, granted separately from business records.
+# Combine roles for staff who cover several responsibilities. Auditor grants reads only.
+
+"""Maintains the staff, company and contact directories."""
+role OfficeAdmin
+
+"""Controls project setup, coordination and client communication."""
+role ProjectManager
+
+"""Manages estimates, cost codes, procurement, variations and claim assessments."""
+role QuantitySurveyor
+
+"""Coordinates programme, site instructions, safety, inspections and defect closure."""
+role SiteManager
+
+"""Records daily site activity and rectification progress without commercial or inspection authority."""
+role Worker
+
+"""Reads project and commercial records without changing them."""
+role Auditor
+
+enum ProjectType {
+  "Architectural New Build"
+  Renovation
+  Extension
+}
+
+enum CoordinationStatus {
+  Draft
+  Open
+  Answered
+  Closed
+  Cancelled
+}
+
+enum ClaimStatus {
+  Draft
+  Submitted
+  Assessed
+  Certified
+  "Part Paid"
+  Paid
+  Disputed
+}
+
+model User {
+  @icon("id-card")
+
+  fields {
+    identity String @unique
+    name String @title
+    email String @unique
+    phone String?
+    role enum { Director Estimator "Quantity Surveyor" "Project Manager" "Site Manager" Foreman Carpenter Administrator }
+    active Boolean
+  }
+
+  actions {
+    create createUser(id, identity, name, email, phone, role, active) by OfficeAdmin
+    update updateUser(id) with (name, email, phone, role, active) by OfficeAdmin
+  }
+
+  reads {
+    OfficeAdmin, Auditor
+  }
+}
+
+model Company {
+  @comments
+  @icon("building")
+
+  """The company's people, who see and claim on its subcontracts."""
+  role Subcontractor managed by ProjectManager
+
+  """The company's people, who read the updates published on its projects."""
+  role Client managed by ProjectManager
+
+  fields {
+    name String
+    legalName String?
+    type enum { Client Architect Engineer Subcontractor Supplier Consultant }
+    nzbn String?
+    gstNumber String?
+    address String?
+  }
+
+  actions {
+    create createCompany(id, name, legalName, type, nzbn, gstNumber, address) by OfficeAdmin, QuantitySurveyor
+    update updateCompany(id) with (name, legalName, type, nzbn, gstNumber, address) by OfficeAdmin, QuantitySurveyor
+  }
+
+  reads {
+    OfficeAdmin, QuantitySurveyor, Auditor
+  }
+}
+
+model Contact {
+  @icon("contact")
+
+  fields {
+    company Company
+    name String
+    role String?
+    email String?
+    phone String?
+  }
+
+  actions {
+    create createContact(id, company, name, role, email, phone) by OfficeAdmin, ProjectManager
+    update updateContact(id) with (company, name, role, email, phone) by OfficeAdmin, ProjectManager
+  }
+
+  reads {
+    OfficeAdmin, ProjectManager, Auditor
+  }
+}
+
+model Opportunity {
+  @comments
+  @icon("target")
+
+  fields {
+    title String
+    client Company
+    primaryContact Contact
+    architect Company?
+    type ProjectType
+    siteAddress String
+    source enum { Architect Referral "Repeat Client" Website Tender }
+    status enum { New Qualified Estimating Submitted Won Lost "On Hold" }
+    estimator User
+    receivedDate Date
+    targetStartDate Date?
+    budgetLow NZD?
+    budgetHigh NZD?
+    notes Document?
+  }
+
+  actions {
+    create createOpportunity(id, title, client, primaryContact, architect, type, siteAddress, source, status, estimator, receivedDate, targetStartDate, budgetLow, budgetHigh, notes) by QuantitySurveyor, ProjectManager
+    update updateOpportunity(id) with (title, client, primaryContact, architect, type, siteAddress, source, status, estimator, receivedDate, targetStartDate, budgetLow, budgetHigh, notes) by QuantitySurveyor, ProjectManager
+  }
+
+  reads {
+    QuantitySurveyor, ProjectManager, Auditor
+  }
+}
+
+model Estimate {
+  @comments
+  @icon("calculator")
+
+  fields {
+    opportunity Opportunity
+    number String @unique
+    revision Int
+    status enum { Draft Submitted Accepted Declined Expired }
+    issuedDate Date?
+    validUntil Date?
+    preliminaries NZD
+    labour NZD
+    materials NZD
+    subcontractors NZD
+    margin NZD
+    gst NZD
+    assumptions String?
+
+    """The cost build-up, before tax."""
+    subtotal NZD @computed((((preliminaries + labour) + materials) + subcontractors) + margin)
+    """What the client is quoted, tax included."""
+    total NZD @computed(((((preliminaries + labour) + materials) + subcontractors) + margin) + gst)
+  }
+
+  actions {
+    create createEstimate(id, opportunity, number, revision, status, issuedDate, validUntil, preliminaries, labour, materials, subcontractors, margin, gst, assumptions) by QuantitySurveyor
+    update updateEstimate(id) with (revision, status, issuedDate, validUntil, preliminaries, labour, materials, subcontractors, margin, gst, assumptions) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, Auditor
+  }
+}
+
+model Project {
+  @comments
+  @icon("house")
+
+  fields {
+    estimate Estimate
+    number String @unique
+    name String @title
+    client Company
+    architect Company?
+    address String
+    type ProjectType
+    status enum { Preconstruction Mobilising Construction Handover Defects Complete "On Hold" }
+    contractType enum { "Fixed Price" "Cost Plus" "Negotiated Lump Sum" }
+    projectManager User
+    siteManager User?
+    startDate Date?
+    targetCompletion Date?
+    actualCompletion Date?
+    progressPercent Int
+  }
+
+  actions {
+    create createProject(id, estimate, number, name, client, architect, address, type, status, contractType, projectManager, siteManager, startDate, targetCompletion, actualCompletion, progressPercent) by ProjectManager
+    update updateProject(id) with (name, client, architect, address, type, status, contractType, projectManager, siteManager, startDate, targetCompletion, actualCompletion, progressPercent) by ProjectManager
+  }
+
+  reads {
+    """The site reads the project whole; what it is worth and costing is its commercial record's."""
+    SiteManager, Worker
+    ProjectManager, Auditor
+  }
+}
+
+"""What a project is worth: the contract and its approved variations, for the project manager and the QS, not the site."""
+model ProjectCommercial {
+  @icon("banknote")
+
+  fields {
+    project Project @unique @relation("commercial") @cascade
+    contractValue NZD
+    approvedVariations NZD
+
+    """Contract plus approved variations: the figure claims are measured against."""
+    revisedContractValue NZD @computed(contractValue + approvedVariations)
+  }
+
+  actions {
+    create createProjectCommercial(id, project, contractValue, approvedVariations) by ProjectManager
+    update updateProjectCommercial(id) with (contractValue, approvedVariations) by ProjectManager
+  }
+
+  reads {
+    ProjectManager, QuantitySurveyor, Auditor
+  }
+}
+
+model ProjectContact {
+  @id(project, contact)
+
+  fields {
+    project Project @cascade
+    contact Contact @cascade
+    responsibility String
+    number Int @sequence
+  }
+
+  actions {
+    create createProjectContact(id, project, contact, responsibility) by OfficeAdmin, ProjectManager
+    update updateProjectContact(id) with (responsibility) by OfficeAdmin, ProjectManager
+  }
+
+  reads {
+    OfficeAdmin, ProjectManager, Auditor
+  }
+}
+
+model ProgrammeStage {
+  @icon("milestone")
+  @unique(project, sequence)
+
+  fields {
+    project Project @cascade
+    name String
+    sequence Int
+    status enum { "Not Started" "In Progress" Delayed Complete }
+    plannedStart Date?
+    plannedFinish Date?
+    actualStart Date?
+    actualFinish Date?
+    owner User?
+    delayReason String?
+  }
+
+  actions {
+    create createProgrammeStage(id, project, name, sequence, status, plannedStart, plannedFinish, actualStart, actualFinish, owner, delayReason) by SiteManager, ProjectManager
+    update updateProgrammeStage(id) with (name, sequence, status, plannedStart, plannedFinish, actualStart, actualFinish, owner, delayReason) by SiteManager, ProjectManager
+  }
+
+  reads {
+    Worker
+    SiteManager, ProjectManager, Auditor
+  }
+}
+
+model CostCode {
+  @icon("tag")
+  @unique(project, code)
+
+  fields {
+    project Project @relation("costCodes")
+    code String
+    title String @title
+    budget NZD
+    committed NZD
+    actual NZD
+
+    """Budget still unspent; negative once the code is overrun."""
+    variance NZD @computed(budget - actual)
+  }
+
+  actions {
+    create createCostCode(id, project, code, title, budget, committed, actual) by QuantitySurveyor
+    update updateCostCode(id) with (title, budget, committed, actual) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, ProjectManager, Auditor
+  }
+}
+
+model Subcontract {
+  @comments
+  @icon("scroll-text")
+
+  fields {
+    project Project @relation("subcontracts")
+    contractor Company
+    number String @unique
+    scope String
+    status enum { Draft Submitted Approved Rejected Complete Cancelled }
+    value NZD
+    retentionPercent Float
+    startDate Date?
+    completionDate Date?
+    """The subcontract as signed by both parties."""
+    signedContract File?
+
+    """Retention the contract entitles us to hold on its full value."""
+    retentionHeld NZD @computed(round((value * retentionPercent) / 100))
+    """Work approved across every claim, before tax."""
+    approvedToDate NZD? @computed(sum(claims.approvedAmount))
+    """Cash paid across every claim, tax included."""
+    paidToDate NZD? @computed(sum(claims.paidAmount))
+  }
+
+  actions {
+    create createSubcontract(id, project, contractor, number, scope, status, value, retentionPercent, startDate, completionDate) by QuantitySurveyor
+    update updateSubcontract(id) with (contractor, scope, status, value, retentionPercent, startDate, completionDate, signedContract) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, Auditor
+  }
+}
+
+"""What a subcontractor sees of their subcontract: its number, status, value and dates."""
+model SubcontractPortal derives Subcontract {
+  @comments
+  @icon("scroll-text")
+
+  fields {
+    number String = base.number @title
+    status SubcontractStatus = base.status
+    value NZD = base.value
+    retentionPercent Float = base.retentionPercent
+    startDate Date? = base.startDate
+    completionDate Date? = base.completionDate
+  }
+
+  reads {
+    base.contractor.Subcontractor
+  }
+}
+
+model PurchaseOrder {
+  @comments
+  @icon("package")
+
+  fields {
+    project Project @relation("purchaseOrders")
+    supplier Company
+    costCode CostCode
+    number String @unique
+    status enum { Draft Issued "Part Received" Received Cancelled }
+    description String
+    amount NZD
+    issuedDate Date?
+    requiredDate Date?
+    """The supplier quote this order was raised from."""
+    sourceDocument File?
+    """Signed delivery dockets for goods received against this order."""
+    deliveryDockets File[]
+  }
+
+  actions {
+    create createPurchaseOrder(id, project, supplier, costCode, number, status, description, amount, issuedDate, requiredDate, sourceDocument) by QuantitySurveyor
+    update updatePurchaseOrder(id) with (supplier, costCode, status, description, amount, issuedDate, requiredDate, sourceDocument, deliveryDockets) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, Auditor
+  }
+}
+
+model RFI {
+  @comments
+  @icon("circle-help")
+  @unique(project, number)
+
+  fields {
+    project Project @relation("rfis")
+    number String
+    subject String @title
+    discipline String
+    status CoordinationStatus
+    raisedBy User
+    assignedTo Company?
+    raisedAt DateTime
+    dueAt DateTime?
+    answeredAt DateTime?
+    response String?
+    """Marked-up drawings and photos that frame the question or answer it."""
+    drawings File[]
+  }
+
+  actions {
+    create createRFI(id, project, number, subject, discipline, status, raisedBy, assignedTo, raisedAt, dueAt, answeredAt, response, drawings) by SiteManager, ProjectManager
+    update updateRFI(id) with (subject, discipline, status, assignedTo, dueAt, answeredAt, response, drawings) by SiteManager, ProjectManager
+  }
+
+  reads {
+    SiteManager, ProjectManager, Auditor
+  }
+}
+
+model SiteInstruction {
+  @comments
+  @icon("megaphone")
+  @unique(project, number)
+
+  fields {
+    project Project
+    number String
+    title String @title
+    status CoordinationStatus
+    issuedBy User
+    recipient Company
+    issuedAt DateTime
+    description String
+    costImpact NZD?
+    timeImpactDays Int?
+  }
+
+  actions {
+    create createSiteInstruction(id, project, number, title, status, issuedBy, recipient, issuedAt, description, costImpact, timeImpactDays) by SiteManager, ProjectManager
+    update updateSiteInstruction(id) with (title, status, recipient, description, costImpact, timeImpactDays) by SiteManager, ProjectManager
+  }
+
+  reads {
+    SiteManager, ProjectManager, Auditor
+  }
+}
+
+model Variation {
+  @comments
+  @icon("file-pen")
+  @unique(project, number)
+
+  fields {
+    project Project @relation("variations")
+    number String
+    title String @title
+    source enum { Client Architect Contractor "Site Condition" }
+    status enum { Draft Submitted Approved Rejected Withdrawn }
+    amount NZD
+    timeImpactDays Int
+    submittedAt DateTime?
+    decidedAt DateTime?
+    description String
+    """Instructions, drawings and pricing backup for the change."""
+    supportingDocuments File[]
+  }
+
+  actions {
+    create createVariation(id, project, number, title, source, status, amount, timeImpactDays, submittedAt, decidedAt, description, supportingDocuments) by QuantitySurveyor
+    update updateVariation(id) with (title, source, status, amount, timeImpactDays, submittedAt, decidedAt, description, supportingDocuments) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, Auditor
+  }
+}
+
+model ProgressClaim {
+  @comments
+  @icon("receipt")
+  @unique(project, number)
+
+  fields {
+    project Project @relation("claims")
+    number Int
+    periodTo Date
+    status ClaimStatus
+    grossValue NZD
+    retention NZD
+    previousCertified NZD
+    claimedThisPeriod NZD
+    gst NZD
+    dueDate Date
+    paidAmount NZD
+    """The claim as issued to the client."""
+    sourceDocument File?
+    """The client's payment schedule in response, setting out what they will pay."""
+    paymentSchedule File?
+
+    """Claimed this period less retention, tax included."""
+    total NZD @computed((claimedThisPeriod - retention) + gst)
+    """Still owed on this claim."""
+    outstanding NZD @computed(((claimedThisPeriod - retention) + gst) - paidAmount)
+  }
+
+  actions {
+    create createProgressClaim(id, project, number, periodTo, status, grossValue, retention, previousCertified, claimedThisPeriod, gst, dueDate, paidAmount) by QuantitySurveyor
+    update updateProgressClaim(id) with (periodTo, status, grossValue, retention, previousCertified, claimedThisPeriod, gst, dueDate, paidAmount, sourceDocument, paymentSchedule) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, Auditor
+  }
+}
+
+model SupplierClaim {
+  @comments
+  @icon("wallet")
+  @unique(subcontract, number)
+
+  fields {
+    subcontract Subcontract @relation("claims")
+    number Int
+    periodTo Date
+    status ClaimStatus
+    claimedAmount NZD
+    approvedAmount NZD
+    retention NZD
+    gst NZD
+    dueDate Date
+    paidAmount NZD
+    """The subcontractor's claim or invoice as received."""
+    sourceDocument File?
+    """Photos, dockets and timesheets the subcontractor sent to support the claim."""
+    supportingDocuments File[]
+
+    """Approved less retention, tax included."""
+    total NZD @computed((approvedAmount - retention) + gst)
+    """Still owed to the subcontractor."""
+    outstanding NZD @computed(((approvedAmount - retention) + gst) - paidAmount)
+  }
+
+  actions {
+    update recordSupplierPayment(id) with (paidAmount) by QuantitySurveyor
+    """A subcontractor submits their own claimed amount; assessment, retention and payment stay internal."""
+    create submitSupplierClaim(id, subcontract, number, periodTo, claimedAmount, gst, dueDate) by subcontract.contractor.Subcontractor {
+      status = "Submitted"
+      approvedAmount = 0
+      retention = 0
+      paidAmount = 0
+    }
+    create createSupplierClaim(id, subcontract, number, periodTo, status, claimedAmount, approvedAmount, retention, gst, dueDate, paidAmount, sourceDocument, supportingDocuments) by QuantitySurveyor
+    update updateSupplierClaim(id) with (periodTo, status, claimedAmount, approvedAmount, retention, gst, dueDate, paidAmount, sourceDocument, supportingDocuments) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, Auditor
+  }
+}
+
+"""What a subcontractor sees of a claim on their subcontract: what they claimed, what was approved, retained and paid."""
+model SupplierClaimPortal derives SupplierClaim {
+  @comments
+  @icon("wallet")
+
+  fields {
+    label String = "Claim #" + base.number @title
+    subcontract SubcontractPortal = base.subcontract
+    number Int = base.number
+    periodTo Date = base.periodTo
+    status ClaimStatus = base.status
+    claimedAmount NZD = base.claimedAmount
+    approvedAmount NZD = base.approvedAmount
+    retention NZD = base.retention
+    gst NZD = base.gst
+    dueDate Date = base.dueDate
+    paidAmount NZD = base.paidAmount
+  }
+
+  reads {
+    base.subcontract.contractor.Subcontractor
+  }
+}
+
+model DailyLog {
+  @icon("calendar")
+  @id(project, date)
+
+  fields {
+    project Project
+    date Date
+    siteManager User
+    crewCount Int
+    weather String?
+    workCompleted String
+    delays String?
+    deliveries String?
+    incidents String?
+    """Progress photos taken on the day."""
+    photos Image[]
+    number Int @sequence
+    label String @computed((("Log #" + number) + " · ") + date) @title
+  }
+
+  actions {
+    create createDailyLog(id, project, date, siteManager, crewCount, weather, workCompleted, delays, deliveries, incidents, photos) by SiteManager, Worker
+    update updateDailyLog(id) with (siteManager, crewCount, weather, workCompleted, delays, deliveries, incidents, photos) by SiteManager, Worker
+  }
+
+  reads {
+    SiteManager, Worker, Auditor
+  }
+}
+
+model SafetyRecord {
+  @comments
+  @icon("shield-check")
+
+  fields {
+    project Project
+    type enum { "Site Induction" "Toolbox Talk" Hazard Incident Permit }
+    title String
+    status enum { Open Acknowledged Closed }
+    owner User
+    raisedAt DateTime
+    dueAt DateTime?
+    closedAt DateTime?
+    details String?
+    """Signed permits, attendance sheets, incident reports and photos."""
+    documents File[]
+  }
+
+  actions {
+    create createSafetyRecord(id, project, type, title, status, owner, raisedAt, dueAt, closedAt, details, documents) by SiteManager
+    update updateSafetyRecord(id) with (title, status, owner, dueAt, closedAt, details, documents) by SiteManager
+  }
+
+  reads {
+    Worker
+    SiteManager, Auditor
+  }
+}
+
+model QualityInspection {
+  @comments
+  @icon("clipboard-check")
+
+  fields {
+    project Project
+    stage ProgrammeStage?
+    type enum { Foundations Framing Envelope Services Finishes Handover }
+    status enum { Scheduled Pass Conditional Fail }
+    inspector User
+    inspectedAt DateTime
+    location String
+    notes Document?
+    """Inspection photos, checklists and inspector reports."""
+    evidence File[]
+    number Int @sequence
+  }
+
+  actions {
+    create createQualityInspection(id, project, stage, type, status, inspector, inspectedAt, location, notes, evidence) by SiteManager
+    update updateQualityInspection(id) with (stage, type, status, inspector, inspectedAt, location, notes, evidence) by SiteManager
+  }
+
+  reads {
+    SiteManager, Auditor
+  }
+}
+
+model Defect {
+  @comments
+  @icon("triangle-alert")
+
+  fields {
+    project Project @relation("defects")
+    inspection QualityInspection?
+    title String
+    details String
+    location String
+    severity enum { Minor Major Critical }
+    status enum { Open "In Progress" "Ready for Review" Closed }
+    assignedTo Company?
+    raisedAt DateTime
+    dueAt DateTime?
+    closedAt DateTime?
+    """Photos of the defect as found and once fixed."""
+    photos Image[]
+  }
+
+  actions {
+    update recordRectification(id) where ((status == "Open") || (status == "In Progress")) by Worker {
+      status = "Ready for Review"
+    }
+    create createDefect(id, project, inspection, title, details, location, severity, status, assignedTo, raisedAt, dueAt, closedAt, photos) by SiteManager
+    update updateDefect(id) with (title, details, location, severity, status, assignedTo, dueAt, closedAt, photos) by SiteManager
+  }
+
+  reads {
+    Worker
+    SiteManager, Auditor
+  }
+}
+
+model ClientUpdate {
+  @icon("mail")
+
+  fields {
+    project Project
+    title String
+    periodEnding Date
+    status enum { Draft Published }
+    author User
+    publishedAt DateTime?
+    summary String
+    decisionsRequired String?
+    nextMilestone String?
+  }
+
+  actions {
+    create createClientUpdate(id, project, title, periodEnding, status, author, publishedAt, summary, decisionsRequired, nextMilestone) by ProjectManager
+    update updateClientUpdate(id) with (title, periodEnding, status, publishedAt, summary, decisionsRequired, nextMilestone) by ProjectManager
+  }
+
+  reads {
+    ProjectManager, Auditor
+  }
+}
+
+"""What a client sees of a published update on their project."""
+model ClientUpdatePortal derives ClientUpdate where (status == "Published") {
+  @icon("mail")
+
+  fields {
+    title String = base.title @title
+    periodEnding Date = base.periodEnding
+    publishedAt DateTime? = base.publishedAt
+    summary String = base.summary
+    decisionsRequired String? = base.decisionsRequired
+    nextMilestone String? = base.nextMilestone
+    projectName String = base.project.name
+    projectAddress String = base.project.address
+  }
+
+  reads {
+    base.project.client.Client
+  }
+}
+
+# A view whose root is a model becomes a tab on that model's list, so each one
+# narrows to a state worth switching between. An unconditional rollup belongs on
+# the model as @computed, where it reaches every record's detail screen; a view
+# aggregate adds a column to one tab, and is the only form that can carry a
+# @where.
+
+view Onsite for ProjectManager @layout("kanban", groupBy: status) {
+  Project @where(((status == "Mobilising") || (status == "Construction")) || (status == "Handover")) @orderBy(targetCompletion) {
+    number
+    name
+    status
+    client {
+      name
+    }
+    progressPercent
+    commercial {
+      revisedContractValue
+    }
+    costToDate: costCodes @sum(actual)
+    committedCost: costCodes @sum(committed)
+    approvedVariations: variations @where(status == "Approved") @sum(amount)
+    pendingVariationCount: variations @where(status == "Submitted") @count
+    pendingVariationValue: variations @where(status == "Submitted") @sum(amount)
+    openRFIs: rfis @where(status == "Open") @count
+    openDefects: defects @where(status != "Closed") @count
+    projectManager {
+      name
+    }
+  }
+}
+
+view Preconstruction {
+  Project @where(status == "Preconstruction") @orderBy(targetCompletion) {
+    number
+    name
+    status
+    targetCompletion
+    commercial {
+      revisedContractValue
+    }
+    budgetedCost: costCodes @sum(budget)
+    client {
+      name
+    }
+    projectManager {
+      name
+    }
+  }
+}
+
+view DefectsLiability {
+  Project @where((status == "Defects") || (status == "Complete")) @orderBy(actualCompletion: desc) {
+    number
+    name
+    status
+    actualCompletion
+    commercial {
+      revisedContractValue
+    }
+    costToDate: costCodes @sum(actual)
+    openDefects: defects @where(status != "Closed") @count
+    client {
+      name
+    }
+  }
+}
+
+view OpenRFIs {
+  RFI @where(status == "Open") @orderBy(dueAt) {
+    number
+    subject
+    discipline
+    raisedAt
+    dueAt
+    project {
+      number
+      name
+    }
+    assignedTo {
+      name
+    }
+    raisedBy {
+      name
+    }
+  }
+}
+
+view AwaitingPayment {
+  ProgressClaim @where(((status == "Certified") || (status == "Part Paid")) && (outstanding > 0)) @orderBy(dueDate) {
+    number
+    status
+    periodTo
+    dueDate
+    total
+    outstanding
+    project {
+      number
+      name
+      client {
+        name
+      }
+    }
+  }
+}
+
+view SubcontractorPayables {
+  SupplierClaim @where(((status == "Certified") || (status == "Part Paid")) && (outstanding > 0)) @orderBy(dueDate) {
+    number
+    status
+    periodTo
+    dueDate
+    total
+    outstanding
+    subcontract {
+      number
+      scope
+      contractor {
+        name
+      }
+    }
+  }
+}
+
+view OpenDefects for SiteManager @layout("kanban", groupBy: status) {
+  Defect @where(status != "Closed") @orderBy(dueAt) {
+    title
+    status
+    project {
+      number
+      name
+    }
+    severity
+    dueAt
+    assignedTo {
+      name
+    }
+    location
+    raisedAt
+  }
+}
+
+"""Open defects on the day each is due. Dragging one to another day sets its due
+date through `updateDefect`; one without a due date waits in the "Undated" tray."""
+view DefectCalendar @layout("calendar", date: dueAt) {
+  Defect @where(status != "Closed") @orderBy(dueAt) {
+    title
+    severity
+    status
+    location
+    dueAt
+    project {
+      number
+      name
+    }
+    assignedTo {
+      name
+    }
+  }
+}
+
+view EstimatingPipeline for QuantitySurveyor @layout("kanban", groupBy: status) {
+  Opportunity @where((((status == "New") || (status == "Qualified")) || (status == "Estimating")) || (status == "Submitted")) @orderBy(targetStartDate) {
+    title
+    status
+    client {
+      name
+    }
+    estimator {
+      name
+    }
+    targetStartDate
+    type
+    budgetLow
+    budgetHigh
+  }
+}
+
+view SubmittedEstimates {
+  Estimate @where(status == "Submitted") @orderBy(validUntil) {
+    number
+    revision
+    issuedDate
+    validUntil
+    total
+    opportunity {
+      title
+      client {
+        name
+      }
+      estimator {
+        name
+      }
+    }
+  }
+}
+
+view OutstandingPurchaseOrders {
+  PurchaseOrder @where((status == "Issued") || (status == "Part Received")) @orderBy(requiredDate) {
+    number
+    status
+    description
+    amount
+    requiredDate
+    supplier {
+      name
+    }
+    project {
+      number
+      name
+    }
+  }
+}
+
+"""Purchase orders still to arrive, each on the day it is required on site.
+Dragging one to another day sets its required date through
+`updatePurchaseOrder`."""
+view DeliveryCalendar @layout("calendar", date: requiredDate) {
+  PurchaseOrder @where((status == "Issued") || (status == "Part Received")) @orderBy(requiredDate) {
+    number
+    status
+    description
+    amount
+    requiredDate
+    supplier {
+      name
+    }
+    project {
+      number
+      name
+    }
+  }
+}
+
+view DelayedStages {
+  ProgrammeStage @where(status == "Delayed") @orderBy(plannedFinish) {
+    name
+    sequence
+    plannedFinish
+    delayReason
+    owner {
+      name
+    }
+    project {
+      number
+      name
+    }
+  }
+}
+
+"""Each programme stage as a bar from its planned start to its planned finish.
+Dragging a bar moves both dates by the same days, through
+`updateProgrammeStage`."""
+view StageCalendar @layout("calendar", date: plannedStart, end: plannedFinish) {
+  ProgrammeStage @orderBy(plannedStart) {
+    name
+    status
+    plannedStart
+    plannedFinish
+    owner {
+      name
+    }
+    project {
+      number
+      name
+    }
+  }
+}
+
+view ClaimsInPreparation for QuantitySurveyor @layout("table") {
+  ProgressClaim @where(status == "Draft") @orderBy(periodTo) {
+    number
+    periodTo
+    total
+    project {
+      number
+      name
+      client {
+        name
+      }
+    }
+  }
+}
+
+view ClaimsAwaitingAssessment {
+  ProgressClaim @where((status == "Submitted") || (status == "Assessed")) @orderBy(dueDate) {
+    number
+    status
+    periodTo
+    dueDate
+    total
+    project {
+      number
+      name
+      client {
+        name
+      }
+    }
+  }
+}
+
+view DisputedClaims {
+  ProgressClaim @where(status == "Disputed") @orderBy(dueDate) {
+    number
+    periodTo
+    dueDate
+    total
+    outstanding
+    project {
+      number
+      name
+      client {
+        name
+      }
+    }
+  }
+}
+
+view SupplierClaimsToAssess {
+  SupplierClaim @where(((status == "Draft") || (status == "Submitted")) || (status == "Assessed")) @orderBy(dueDate) {
+    number
+    status
+    periodTo
+    dueDate
+    claimedAmount
+    approvedAmount
+    subcontract {
+      number
+      contractor {
+        name
+      }
+    }
+  }
+}
+
+view DisputedSupplierClaims {
+  SupplierClaim @where(status == "Disputed") @orderBy(dueDate) {
+    number
+    periodTo
+    dueDate
+    claimedAmount
+    approvedAmount
+    outstanding
+    subcontract {
+      number
+      contractor {
+        name
+      }
+    }
+  }
+}
+
+"""This week's site diaries: each project on site against each day of the week,
+the crew on site in each day's log. A project with a log this week is listed
+even after it leaves construction."""
+view SiteWeek {
+  DailyLog {
+    crewCount
+    @row project: Project @where((status == "Mobilising") || (status == "Construction")) @orderBy(number) {
+      status
+    } | project
+    @col date: days(startOfWeek(ctx.today), 7)
+  }
+}
+
+view Programme @layout("timeline", start: plannedStart, end: plannedFinish) {
+  ProgrammeStage @orderBy(plannedStart) {
+    name
+    project {
+      number
+      name
+    }
+    status
+    plannedStart
+    plannedFinish
+    owner {
+      name
+    }
+  }
+}
+
+# On each project's page: its own stages, under a header per status.
+view Schedule on Project @layout("timeline", start: plannedStart, end: plannedFinish, groupBy: status) {
+  ProgrammeStage @where(project == record) @orderBy(sequence) {
+    name
+    status
+    owner {
+      name
+    }
+  }
+}
+
+view ProjectSchedule @layout("timeline", start: startDate, end: targetCompletion, zoom: "year") {
+  Project @orderBy(startDate) {
+    number
+    name
+    status
+    startDate
+    targetCompletion
+  }
+}

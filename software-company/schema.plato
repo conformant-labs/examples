@@ -1,0 +1,86 @@
+# People are the workspace's own, holding its built-in Member role: every
+# member reads and writes every issue and project. Status moves only through
+# setStatus, so each board column has a single writer.
+
+"""The workspace's built-in role for its own people, re-declared so the schema
+can name it."""
+role Member
+
+"""Board order. Canceled is closed without being done."""
+enum IssueStatus {
+  Triage
+  Backlog
+  Todo
+  "In Progress"
+  "In Review"
+  Done
+  Canceled
+}
+
+enum Priority {
+  Urgent
+  High
+  Medium
+  Low
+}
+
+"""Flat labels mixing type and area. A new label is a schema edit."""
+enum Label {
+  Bug
+  Feature
+  Improvement
+  Refactor
+  Maintenance
+  Security
+  Design
+  AI
+}
+
+model Project {
+  @comments
+
+  fields {
+    name String @title
+    description Document?
+  }
+
+  actions {
+    create createProject(id, name, description) by Member
+    update updateProject(id) with (name, description) by Member
+  }
+
+  reads {
+    Member
+  }
+}
+
+model Issue {
+  @comments
+
+  fields {
+    number Int @sequence
+    title String @title
+    description Document?
+
+    status IssueStatus @default(Backlog)
+    priority Priority?
+    label Label[]
+    """Exponential points: 1, 2, 4, 8 or 16."""
+    estimate Int?
+
+    assignee Identity?
+    project Project? @relation("issues")
+    parent Issue? @relation("subIssues")
+  }
+
+  actions {
+    create createIssue(id, title, description, status, priority, label, estimate, assignee, project, parent) by Member
+    """Everything but status, which moves only through setStatus so the board has a single writer."""
+    update updateIssue(id) with (title, description, priority, label, estimate, assignee, project, parent) by Member
+    update setStatus(id) with (status) by Member
+  }
+
+  reads {
+    Member
+  }
+}

@@ -1,0 +1,1024 @@
+scalar AUD = Currency(format: "$1,000.00")
+
+# Roles are independent relay memberships, granted separately from business records.
+# Combine roles for staff who cover several responsibilities. Auditor grants reads only.
+
+"""Maintains customers, leads, collection plans and feedback."""
+role OfficeAdmin
+
+"""Prepares and issues job quotes."""
+role Estimator
+
+"""Schedules jobs and coordinates factory production."""
+role ProductionManager
+
+"""Acknowledges briefings and records production evidence, without pricing or QA sign-off."""
+role Operator
+
+"""Inspects work and signs off quality and defect closure."""
+role QualityInspector
+
+"""Approves credit accounts, invoices work and records payments."""
+role Accounts
+
+"""Updates ServiceM8 and Xero synchronization state only."""
+role Integration
+
+"""Reads operations and accounts without changing them."""
+role Auditor
+
+enum PaymentTerms {
+  COD
+  "30 Day Account"
+}
+
+enum DeliveryLocation {
+  Factory
+  "On Site"
+}
+
+enum ExternalSyncStatus {
+  Pending
+  Synced
+  Error
+}
+
+model User {
+  @icon("id-card")
+
+  fields {
+    identity String @unique
+    name String @title
+    email String @unique
+    phone String?
+    role enum { Director Estimator Administrator "Team Lead" Operator "QA Inspector" Accounts Integration }
+    active Boolean
+  }
+
+  actions {
+    create createUser(id, identity, name, email, phone, role, active) by OfficeAdmin
+    update updateUser(id) with (name, email, phone, role, active) by OfficeAdmin
+  }
+
+  reads {
+    OfficeAdmin, Auditor
+  }
+}
+
+model Customer {
+  @comments
+  @icon("building")
+
+  fields {
+    name String
+    type enum { Private Commercial }
+    paymentTerms PaymentTerms
+    serviceM8CustomerId String?
+    billingEmail String?
+    phone String?
+    line1 String?
+    suburb String?
+    state String?
+    postcode String?
+    accountApprovedAt DateTime?
+    accountApprovedBy User?
+    """The signed credit application a 30 day account is approved on."""
+    creditApplication File?
+
+    jobCount Int @computed(count(jobs))
+  }
+
+  actions {
+    create createCustomer(id, name, type, paymentTerms, serviceM8CustomerId, billingEmail, phone, line1, suburb, state, postcode) by OfficeAdmin, Accounts
+    update updateCustomer(id) with (name, type, paymentTerms, serviceM8CustomerId, billingEmail, phone, line1, suburb, state, postcode, creditApplication) by OfficeAdmin, Accounts
+
+    update approveAccount(id) with (accountApprovedBy, creditApplication) where ((paymentTerms == "30 Day Account") && (accountApprovedAt == null)) by Accounts {
+      accountApprovedAt = ctx.now
+    }
+
+    update revertToCod(id) where (paymentTerms == "30 Day Account") by Accounts {
+      paymentTerms = "COD"
+      accountApprovedAt = null
+      accountApprovedBy = null
+    }
+  }
+
+  reads {
+    OfficeAdmin, Accounts, Auditor
+  }
+}
+
+model Contact {
+  @icon("contact")
+
+  fields {
+    customer Customer
+    name String
+    role String?
+    email String?
+    phone String?
+  }
+
+  actions {
+    create createContact(id, customer, name, role, email, phone) by OfficeAdmin, Estimator
+    update updateContact(id) with (customer, name, role, email, phone) by OfficeAdmin, Estimator
+  }
+
+  reads {
+    OfficeAdmin, Estimator, Auditor
+  }
+}
+
+model Lead {
+  @comments
+  @icon("target")
+
+  fields {
+    channel enum { Phone Email Podium "Walk In" "Fabricator Drawing" Google Referral Other }
+    status enum { Received Qualified Disqualified Captured }
+    contactName String
+    businessName String?
+    email String?
+    phone String?
+    requirement String
+    deliveryLocation DeliveryLocation
+    receivedBy User
+    receivedAt DateTime
+    nextStep String
+    nextStepDue Date?
+    customer Customer?
+    qualificationNotes Document?
+    """Drawings, item lists and photos the enquiry arrived with."""
+    supportingFiles File[]
+    capturedAt DateTime?
+  }
+
+  actions {
+    create createLead(id, channel, contactName, businessName, email, phone, requirement, deliveryLocation, receivedBy, nextStep, nextStepDue, supportingFiles) by OfficeAdmin, Estimator {
+      status = "Received"
+      receivedAt = ctx.now
+    }
+
+    update updateLead(id) with (channel, contactName, businessName, email, phone, requirement, deliveryLocation, receivedBy, nextStep, nextStepDue, qualificationNotes, supportingFiles) where (status != "Captured") by OfficeAdmin, Estimator
+
+    update qualifyLead(id) where (status == "Received") by OfficeAdmin, Estimator {
+      status = "Qualified"
+    }
+
+    update disqualifyLead(id) with (qualificationNotes) where (status == "Received") by OfficeAdmin, Estimator {
+      status = "Disqualified"
+    }
+
+    update captureLead(id) with (customer) where (status == "Qualified") by OfficeAdmin, Estimator {
+      status = "Captured"
+      capturedAt = ctx.now
+    }
+  }
+
+  reads {
+    OfficeAdmin, Estimator, Auditor
+  }
+}
+
+"""The authoritative high-level workflow state for a ServiceM8-linked job.
+Related briefings, process steps, inspections, handovers, and feedback requests
+are evidence for a named person to review before confirming each milestone."""
+model Job {
+  @comments
+  @icon("clipboard-list")
+
+  fields {
+    lead Lead
+    customer Customer @relation("jobs")
+    contact Contact?
+    serviceM8JobId String @unique
+    title String @title
+    stage enum { "Lead Captured" "Quote Issued" "Job Scheduled" "Crew Verified" "Work Completed" "Quality Approved" "Customer Notified and Invoiced" "Collected and Handed Over" "Review or Referral Secured" Cancelled }
+    service enum { "Abrasive Blasting" "Protective Coating" "Passive Fire Protection" }
+    deliveryLocation DeliveryLocation
+    description String
+    requiredByDate Date?
+    estimator User
+    assignedLeader User?
+    coatingSpecification Document?
+    jobCatches Document?
+    """Drawings, item lists and customer photos the job is briefed from."""
+    supportingFiles File[]
+    quoteIssuedAt DateTime?
+    quoteIssuedBy User?
+    scheduledStart Date?
+    scheduledFinish Date?
+    promisedCompletion Date?
+    jobScheduledAt DateTime?
+    jobScheduledBy User?
+    crewVerifiedAt DateTime?
+    crewVerifiedBy User?
+    workCompletedAt DateTime?
+    workCompletedBy User?
+    qaApprovedAt DateTime?
+    qaApprovedBy User?
+    customerNotifiedAt DateTime?
+    customerNotifiedBy User?
+    collectedAt DateTime?
+    collectedBy User?
+    feedbackCompletedAt DateTime?
+    feedbackCompletedBy User?
+    cancelledAt DateTime?
+    cancelledBy User?
+    cancellationNotes Document?
+
+    """Pieces to process across every item on this job."""
+    pieceCount Int? @computed(sum(items.quantity))
+  }
+
+  actions {
+    create createJob(id, lead, customer, contact, serviceM8JobId, title, service, deliveryLocation, description, requiredByDate, estimator) by Estimator {
+      stage = "Lead Captured"
+    }
+
+    update updateJobBrief(id) with (contact, title, service, deliveryLocation, description, requiredByDate, estimator, coatingSpecification, jobCatches, supportingFiles) where (stage == "Lead Captured") by Estimator
+
+    """Confirms that the related quote evidence has been reviewed and issued."""
+    update confirmQuoteIssued(id) with (quoteIssuedBy) where (stage == "Lead Captured") by Estimator {
+      stage = "Quote Issued"
+      quoteIssuedAt = ctx.now
+    }
+
+    """Confirms acceptance, capacity, deposit requirements, and the promised date."""
+    update confirmJobScheduled(id) with (scheduledStart, scheduledFinish, promisedCompletion, assignedLeader, jobScheduledBy) where (stage == "Quote Issued") by ProductionManager {
+      stage = "Job Scheduled"
+      jobScheduledAt = ctx.now
+    }
+
+    """Confirms that every assigned operator has acknowledged the job briefing."""
+    update confirmCrewVerified(id) with (crewVerifiedBy) where (stage == "Job Scheduled") by ProductionManager {
+      stage = "Crew Verified"
+      crewVerifiedAt = ctx.now
+    }
+
+    """Confirms that the required process-step evidence has been reviewed."""
+    update confirmWorkCompleted(id) with (workCompletedBy) where (stage == "Crew Verified") by ProductionManager {
+      stage = "Work Completed"
+      workCompletedAt = ctx.now
+    }
+
+    """Confirms signed QA evidence and that no blocking defects remain."""
+    update confirmQualityApproved(id) with (qaApprovedBy) where (stage == "Work Completed") by QualityInspector {
+      stage = "Quality Approved"
+      qaApprovedAt = ctx.now
+    }
+
+    """Confirms invoice accuracy, customer notification, and a clear payment path."""
+    update confirmCustomerNotifiedAndInvoiced(id) with (customerNotifiedBy) where (stage == "Quality Approved") by Accounts {
+      stage = "Customer Notified and Invoiced"
+      customerNotifiedAt = ctx.now
+    }
+
+    """Confirms that release approval and completed handover evidence were reviewed."""
+    update confirmCollectedAndHandedOver(id) with (collectedBy) where (stage == "Customer Notified and Invoiced") by OfficeAdmin, ProductionManager {
+      stage = "Collected and Handed Over"
+      collectedAt = ctx.now
+    }
+
+    """Confirms captured review, testimonial, or referral evidence for the customer track."""
+    update confirmReviewOrReferralSecured(id) with (feedbackCompletedBy) where (stage == "Collected and Handed Over") by OfficeAdmin {
+      stage = "Review or Referral Secured"
+      feedbackCompletedAt = ctx.now
+    }
+
+    update updateCancellationNotes(id) with (cancellationNotes) by ProductionManager, Estimator
+
+    update cancelJob(id) with (cancelledBy, cancellationNotes) where ((stage != "Review or Referral Secured") && (stage != "Cancelled")) by ProductionManager, Estimator {
+      stage = "Cancelled"
+      cancelledAt = ctx.now
+    }
+  }
+
+  reads {
+    Operator
+    Estimator, ProductionManager, QualityInspector, Accounts, OfficeAdmin, Auditor
+  }
+}
+
+"""How a job stands with ServiceM8: the integration's own record of the link, which the Integration role reads whole and keeps in step."""
+model ServiceM8JobSync {
+  @icon("plug")
+
+  fields {
+    job Job @unique @cascade
+    """The job's id in ServiceM8, which the integration syncs it by."""
+    serviceM8JobId String @unique @title
+    serviceM8Url String?
+    status ExternalSyncStatus
+    syncedAt DateTime?
+    error String?
+  }
+
+  actions {
+    create linkServiceM8Job(id, job, serviceM8JobId) by Estimator {
+      status = "Pending"
+    }
+    update updateServiceM8Sync(id) with (serviceM8Url, status, syncedAt, error) by Integration
+  }
+
+  reads {
+    Integration
+    Estimator, ProductionManager, QualityInspector, Accounts, OfficeAdmin, Auditor
+  }
+}
+
+model JobItem {
+  @icon("package")
+  @unique(job, itemTag)
+
+  fields {
+    job Job @relation("items") @cascade
+    itemTag String
+    description String
+    quantity Int
+    coatingSystem String?
+    colour String?
+    finish String?
+    targetDFTMicrons Int?
+    surfaceProfile String?
+    maskInstructions String?
+    receivedCondition String?
+    preExistingDamage Document?
+    itemNotes Document?
+    """Condition photos taken when the item was received."""
+    receivedPhotos File[]
+  }
+
+  actions {
+    create createJobItem(id, job, itemTag, description, quantity, coatingSystem, colour, finish, targetDFTMicrons, surfaceProfile, maskInstructions, receivedCondition, preExistingDamage, itemNotes, receivedPhotos) by Estimator, ProductionManager
+    update updateJobItem(id) with (itemTag, description, quantity, coatingSystem, colour, finish, targetDFTMicrons, surfaceProfile, maskInstructions, receivedCondition, preExistingDamage, itemNotes, receivedPhotos) by Estimator, ProductionManager
+  }
+
+  reads {
+    Estimator, ProductionManager, Auditor
+    """Whoever reads a job reads the items it processes, so its piece count is theirs too."""
+    QualityInspector, Accounts, OfficeAdmin, Operator
+  }
+}
+
+model Quote {
+  @comments
+  @icon("calculator")
+  @unique(job, revision)
+
+  fields {
+    job Job @relation("quotes")
+    serviceM8QuoteId String?
+    number String @unique
+    revision Int
+    status enum { Draft Issued Accepted Declined Expired }
+    subtotal AUD
+    gst AUD
+    depositRequired AUD
+    paymentTerms PaymentTerms
+    estimatedLeadDays Int?
+    proposedCompletion Date?
+    inclusions Document?
+    exclusions Document?
+    issuedAt DateTime?
+    followUpDue Date?
+    acceptedAt DateTime?
+    """The quote as issued to the customer from ServiceM8."""
+    sourceDocument File?
+
+    """What the customer is quoted, tax included."""
+    total AUD @computed(subtotal + gst)
+  }
+
+  actions {
+    create createQuote(id, job, serviceM8QuoteId, number, revision, subtotal, gst, depositRequired, paymentTerms, estimatedLeadDays, proposedCompletion, inclusions, exclusions, sourceDocument) by Estimator {
+      status = "Draft"
+    }
+
+    update updateQuoteDraft(id) with (subtotal, gst, depositRequired, paymentTerms, estimatedLeadDays, proposedCompletion, inclusions, exclusions, sourceDocument, followUpDue) where (status == "Draft") by Estimator
+
+    update issueQuote(id) with (followUpDue) where (status == "Draft") by Estimator {
+      status = "Issued"
+      issuedAt = ctx.now
+    }
+
+    update acceptQuote(id) where (status == "Issued") by Estimator {
+      status = "Accepted"
+      acceptedAt = ctx.now
+    }
+
+    update declineQuote(id) where (status == "Issued") by Estimator {
+      status = "Declined"
+    }
+  }
+
+  reads {
+    Estimator, Auditor
+  }
+}
+
+model QuoteLine {
+  fields {
+    quote Quote @relation("lines") @cascade
+    description String
+    quantity Float
+    unit String
+    unitPrice AUD
+    lineNotes Document?
+
+    total AUD @computed(round(quantity * unitPrice))
+  }
+
+  actions {
+    create createQuoteLine(id, quote, description, quantity, unit, unitPrice, lineNotes) by Estimator
+    update updateQuoteLine(id) with (description, quantity, unit, unitPrice, lineNotes) by Estimator
+  }
+
+  reads {
+    Estimator, Auditor
+  }
+}
+
+"""Evidence that an assigned operator received and understood the job brief."""
+model CrewBriefing {
+  @icon("megaphone")
+  @id(job, operator, briefingDate)
+
+  fields {
+    job Job @relation("briefings") @cascade
+    briefingDate Date
+    leader User
+    operator User
+    briefedAt DateTime
+    understoodAt DateTime?
+    questionsResolvedAt DateTime?
+    briefingNotes Document?
+    number Int @sequence
+    label String @computed((("Briefing #" + number) + " · ") + briefingDate) @title
+  }
+
+  actions {
+    create createCrewBriefing(id, job, briefingDate, leader, operator, briefingNotes) by ProductionManager {
+      briefedAt = ctx.now
+    }
+
+    update confirmUnderstanding(id) where (understoodAt == null) by Operator {
+      understoodAt = ctx.now
+    }
+
+    update updateBriefingNotes(id) with (briefingNotes) where (questionsResolvedAt == null) by ProductionManager
+
+    update resolveBriefingQuestions(id) with (briefingNotes) where ((understoodAt != null) && (questionsResolvedAt == null)) by ProductionManager {
+      questionsResolvedAt = ctx.now
+    }
+  }
+
+  reads {
+    ProductionManager, Operator, Auditor
+  }
+}
+
+"""Signed production evidence reviewed before confirming work completion on the job."""
+model JobProcessStep {
+  @icon("list-checks")
+  @unique(job, item, sequence)
+
+  fields {
+    job Job @relation("processSteps") @cascade
+    item JobItem?
+    type enum { "Confirm Brief" "Receive and Inspect Steel" "Stage Materials" Mask Blast "Inspect Surface" "Blow Down" Relocate Demask Prime "Prime QA" Topcoat "Topcoat QA" Cure "Pack Down" }
+    sequence Int
+    status enum { "Not Started" "In Progress" Blocked Complete }
+    assignedTo User
+    startedAt DateTime?
+    completedAt DateTime?
+    completedBy User?
+    blockedReason String?
+    """Photos and signed records showing the step was done."""
+    evidence File[]
+    processNotes Document?
+    number Int @sequence
+  }
+
+  actions {
+    create createJobProcessStep(id, job, item, type, sequence, assignedTo, processNotes) by ProductionManager {
+      status = "Not Started"
+    }
+
+    update startProcessStep(id) where (status == "Not Started") by Operator, ProductionManager {
+      status = "In Progress"
+      startedAt = ctx.now
+    }
+
+    update blockProcessStep(id) with (blockedReason) where ((status == "Not Started") || (status == "In Progress")) by Operator, ProductionManager {
+      status = "Blocked"
+    }
+
+    update resumeProcessStep(id) where (status == "Blocked") by Operator, ProductionManager {
+      status = "In Progress"
+      blockedReason = null
+    }
+
+    update updateProcessEvidence(id) with (evidence, processNotes) where (status != "Complete") by Operator, ProductionManager
+
+    update completeProcessStep(id) with (completedBy, evidence, processNotes) where ((status == "Not Started") || (status == "In Progress")) by Operator, ProductionManager {
+      status = "Complete"
+      completedAt = ctx.now
+    }
+  }
+
+  reads {
+    ProductionManager, Operator, Auditor
+  }
+}
+
+"""Named QA evidence reviewed before confirming quality approval on the job."""
+model QualityInspection {
+  @comments
+  @icon("clipboard-check")
+
+  fields {
+    job Job
+    item JobItem?
+    processStep JobProcessStep?
+    type enum { "Prime QA" "Topcoat QA" "Final QA" }
+    inspector User
+    inspectedAt DateTime
+    result enum { Pass Fail }
+    readings Document?
+    """Inspection photos, gauge printouts and the signed checklist."""
+    evidence File[]
+    inspectionNotes Document?
+    signedAt DateTime?
+    number Int @sequence
+  }
+
+  actions {
+    create createQualityInspection(id, job, item, processStep, type, inspector, inspectedAt, result, readings, evidence, inspectionNotes) by QualityInspector
+
+    update signOffInspection(id) where ((result == "Pass") && (signedAt == null)) by QualityInspector {
+      signedAt = ctx.now
+    }
+
+    update updateFailedInspection(id) with (readings, evidence, inspectionNotes) where ((result == "Fail") && (signedAt == null)) by QualityInspector
+  }
+
+  reads {
+    QualityInspector, Auditor
+  }
+}
+
+model Defect {
+  @comments
+  @icon("triangle-alert")
+
+  fields {
+    job Job @relation("defects")
+    item JobItem?
+    inspection QualityInspection
+    title String
+    details String
+    severity enum { Minor Major Critical }
+    status enum { Open Rectifying "Ready for Reinspection" Closed }
+    raisedBy User
+    assignedTo User?
+    raisedAt DateTime
+    rectifiedAt DateTime?
+    closedAt DateTime?
+    rectificationNotes Document?
+    """Photos of the defect as found and once rectified."""
+    photos Image[]
+  }
+
+  actions {
+    create createDefect(id, job, item, inspection, title, details, severity, raisedBy, assignedTo, photos) by QualityInspector, ProductionManager {
+      status = "Open"
+      raisedAt = ctx.now
+    }
+
+    update assignDefect(id) with (assignedTo) where (status != "Closed") by Operator, ProductionManager
+
+    update startRectification(id) with (assignedTo) where (status == "Open") by Operator, ProductionManager {
+      status = "Rectifying"
+    }
+
+    update updateRectification(id) with (rectificationNotes, photos) where (status != "Closed") by Operator, ProductionManager
+
+    update submitForReinspection(id) with (rectificationNotes, photos) where (status == "Rectifying") by Operator, ProductionManager {
+      status = "Ready for Reinspection"
+      rectifiedAt = ctx.now
+    }
+
+    update closeDefect(id) where (status == "Ready for Reinspection") by QualityInspector {
+      status = "Closed"
+      closedAt = ctx.now
+    }
+  }
+
+  reads {
+    QualityInspector, ProductionManager, Operator, Auditor
+  }
+}
+
+model Invoice {
+  @comments
+  @icon("receipt")
+
+  fields {
+    job Job @relation("invoices")
+    serviceM8InvoiceId String?
+    number String @unique
+    status enum { Draft Issued "Part Paid" Paid Overdue Voided }
+    paymentTerms PaymentTerms
+    issueDate Date
+    dueDate Date
+    subtotal AUD
+    gst AUD
+    depositDeducted AUD
+    amountPaid AUD
+    sentAt DateTime?
+    """The invoice as issued to the customer."""
+    sourceDocument File?
+
+    """What the invoice bills, tax included."""
+    total AUD @computed(subtotal + gst)
+    """Still owed once the deposit and payments received are allowed for."""
+    balanceDue AUD @computed(((subtotal + gst) - depositDeducted) - amountPaid)
+    """Payment evidence recorded here; compare with the accounting balance in amount paid."""
+    recordedPayments AUD? @computed(sum(payments.amount))
+  }
+
+  actions {
+    create createInvoice(id, job, serviceM8InvoiceId, number, paymentTerms, issueDate, dueDate, subtotal, gst, depositDeducted, amountPaid, sourceDocument) by Accounts {
+      status = "Draft"
+    }
+
+    update issueInvoice(id) where (status == "Draft") by Accounts {
+      status = "Issued"
+      sentAt = ctx.now
+    }
+
+    update updateInvoicePayment(id) with (status, amountPaid) where (status != "Voided") by Accounts
+
+    update updateInvoiceDocument(id) with (sourceDocument) where (status != "Voided") by Accounts
+  }
+
+  reads {
+    Accounts, Auditor
+  }
+}
+
+"""How an invoice stands with Xero: the integration's own record of the link, which the Integration role reads whole and keeps in step."""
+model XeroInvoiceSync {
+  @icon("plug")
+
+  fields {
+    invoice Invoice @unique @cascade
+    xeroInvoiceId String?
+    status ExternalSyncStatus
+    syncedAt DateTime?
+    error String?
+  }
+
+  actions {
+    create linkXeroInvoice(id, invoice) by Accounts {
+      status = "Pending"
+    }
+    update updateXeroSync(id) with (xeroInvoiceId, status, syncedAt, error) by Integration
+  }
+
+  reads {
+    Integration
+    Accounts, Auditor
+  }
+}
+
+model Payment {
+  @icon("banknote")
+
+  fields {
+    invoice Invoice @relation("payments")
+    receivedAt DateTime
+    amount AUD
+    method enum { EFT Card Cash "Account Credit" }
+    reference String
+    """The remittance advice the customer sent with the payment."""
+    remittance File?
+    number Int @sequence
+  }
+
+  actions {
+    create createPayment(id, invoice, receivedAt, amount, method, reference, remittance) by Accounts
+    update updatePayment(id) with (receivedAt, amount, method, reference, remittance) by Accounts
+  }
+
+  reads {
+    Accounts, Auditor
+  }
+}
+
+"""Payment, release, and collection evidence reviewed before confirming job handover."""
+model Handover {
+  @comments
+  @icon("truck")
+
+  fields {
+    job Job
+    collectorName String
+    collectorCompany String?
+    scheduledAt DateTime
+    paymentClearance enum { "Not Cleared" Paid Remittance "Approved Account" }
+    releaseApprovedBy User?
+    releaseApprovedAt DateTime?
+    completedBy User?
+    completedAt DateTime?
+    """Photos of the tagged items loaded and secured at collection."""
+    proofPhotos File[]
+    deliveryDocketReference String?
+    handoverNotes Document?
+    number Int @sequence
+  }
+
+  actions {
+    create createHandover(id, job, collectorName, collectorCompany, scheduledAt, paymentClearance) by OfficeAdmin
+    update updateCollectionPlan(id) with (collectorName, collectorCompany, scheduledAt, paymentClearance) where (completedAt == null) by OfficeAdmin
+
+    update clearForRelease(id) with (releaseApprovedBy) where (((job.qaApprovedAt != null) && (paymentClearance != "Not Cleared")) && (releaseApprovedAt == null)) by Accounts {
+      releaseApprovedAt = ctx.now
+    }
+
+    update updateHandoverEvidence(id) with (proofPhotos, deliveryDocketReference, handoverNotes) where (completedAt == null) by OfficeAdmin, ProductionManager
+
+    update completeHandover(id) with (completedBy, proofPhotos, deliveryDocketReference, handoverNotes) where ((releaseApprovedAt != null) && (completedAt == null)) by OfficeAdmin, ProductionManager {
+      completedAt = ctx.now
+    }
+  }
+
+  reads {
+    OfficeAdmin, Accounts, ProductionManager, Auditor
+  }
+}
+
+"""Review, testimonial, or referral evidence reviewed before closing the customer journey."""
+model FeedbackRequest {
+  @icon("message-square")
+
+  fields {
+    job Job
+    customer Customer
+    track enum { "Google Review" "Commercial Testimonial and Referral" }
+    status enum { Planned Sent "Follow Up Due" Captured Closed }
+    owner User
+    podiumRequestId String?
+    sentAt DateTime?
+    followUpAt DateTime?
+    capturedAt DateTime?
+    responseUrl String?
+    response Document?
+    feedbackNotes Document?
+    number Int @sequence
+  }
+
+  actions {
+    create createFeedbackRequest(id, job, customer, track, owner, podiumRequestId, feedbackNotes) by OfficeAdmin {
+      status = "Planned"
+    }
+
+    update sendFeedbackRequest(id) where (status == "Planned") by OfficeAdmin {
+      status = "Sent"
+      sentAt = ctx.now
+    }
+
+    update markFeedbackFollowUpDue(id) where (status == "Sent") by OfficeAdmin {
+      status = "Follow Up Due"
+      followUpAt = ctx.now
+    }
+
+    update updateFeedback(id) with (responseUrl, response, feedbackNotes) where (status != "Closed") by OfficeAdmin
+
+    update captureFeedback(id) with (responseUrl, response, feedbackNotes) where ((status == "Sent") || (status == "Follow Up Due")) by OfficeAdmin {
+      status = "Captured"
+      capturedAt = ctx.now
+    }
+
+    update closeFeedbackRequest(id) where ((status == "Captured") || (status == "Follow Up Due")) by OfficeAdmin {
+      status = "Closed"
+    }
+  }
+
+  reads {
+    OfficeAdmin, Auditor
+  }
+}
+
+model Referral {
+  @icon("handshake")
+
+  fields {
+    referringCustomer Customer
+    resultingLead Lead @unique
+    resultingCustomer Customer?
+    qualifyingInvoice Invoice?
+    rewardStatus enum { Pending Eligible Credited "Not Eligible" }
+    accountCredit AUD
+    eligibleAt DateTime?
+    creditedAt DateTime?
+    referralNotes Document?
+    number Int @sequence
+  }
+
+  actions {
+    create createReferral(id, referringCustomer, resultingLead, accountCredit, referralNotes) by Accounts {
+      rewardStatus = "Pending"
+    }
+
+    update linkReferralOutcome(id) with (resultingCustomer, qualifyingInvoice) where (rewardStatus == "Pending") by Accounts
+
+    update markReferralEligible(id) where ((rewardStatus == "Pending") && (qualifyingInvoice.status == "Paid")) by Accounts {
+      rewardStatus = "Eligible"
+      eligibleAt = ctx.now
+    }
+
+    update applyReferralCredit(id) where (rewardStatus == "Eligible") by Accounts {
+      rewardStatus = "Credited"
+      creditedAt = ctx.now
+    }
+  }
+
+  reads {
+    Accounts, Auditor
+  }
+}
+
+# Aggregate fields fold a to-many relation into one column, so a tab can show
+# the figure its stage cares about without opening each job.
+# Keep the pieces projections even though job details have a computed count:
+# the list currently adds columns for explicit view aggregates only.
+
+view QuotesQueue for Estimator @layout("table") {
+  Job @where(stage == "Lead Captured") @orderBy(requiredByDate) {
+    serviceM8JobId
+    title
+    stage
+    requiredByDate
+    pieces: items @sum(quantity)
+    customer {
+      name
+      type
+    }
+    estimator {
+      name
+    }
+  }
+}
+
+view FactorySchedule for ProductionManager @layout("kanban", groupBy: stage) {
+  Job @where((stage == "Job Scheduled") || (stage == "Crew Verified")) @orderBy(scheduledStart) {
+    title
+    stage
+    scheduledStart
+    assignedLeader {
+      name
+    }
+    blockedSteps: processSteps @where(status == "Blocked") @count
+    serviceM8JobId
+    scheduledFinish
+    promisedCompletion
+    pieces: items @sum(quantity)
+    unacknowledgedBriefings: briefings @where(understoodAt == null) @count
+  }
+}
+
+"""Scheduled jobs as bars from their scheduled start to their scheduled finish.
+The dates are set as a job is scheduled (`confirmJobScheduled`, from "Quote
+Issued" only), so the calendar reads the factory's schedule: a drag of a job
+already scheduled is refused."""
+view ProductionCalendar @layout("calendar", date: scheduledStart, end: scheduledFinish) {
+  Job @where(scheduledStart != null) @orderBy(scheduledStart) {
+    serviceM8JobId
+    title
+    stage
+    scheduledStart
+    scheduledFinish
+    promisedCompletion
+    assignedLeader {
+      name
+    }
+  }
+}
+
+view AwaitingQualityApproval for QualityInspector @layout("table") {
+  Job @where(stage == "Work Completed") @orderBy(workCompletedAt) {
+    serviceM8JobId
+    title
+    stage
+    workCompletedAt
+    openDefects: defects @where(status != "Closed") @count
+    customer {
+      name
+    }
+  }
+}
+
+view ReadyToInvoice {
+  Job @where(stage == "Quality Approved") @orderBy(qaApprovedAt) {
+    serviceM8JobId
+    title
+    stage
+    qaApprovedAt
+    quoted: quotes @where(status == "Accepted") @max(total)
+    customer {
+      name
+      paymentTerms
+    }
+  }
+}
+
+view AwaitingCollection {
+  Job @where(stage == "Customer Notified and Invoiced") @orderBy(customerNotifiedAt) {
+    serviceM8JobId
+    title
+    stage
+    customerNotifiedAt
+    invoiced: invoices @where((((status == "Issued") || (status == "Part Paid")) || (status == "Paid")) || (status == "Overdue")) @sum(total)
+    paid: invoices @where((((status == "Issued") || (status == "Part Paid")) || (status == "Paid")) || (status == "Overdue")) @sum(amountPaid)
+    owing: invoices @where((((status == "Issued") || (status == "Part Paid")) || (status == "Paid")) || (status == "Overdue")) @sum(balanceDue)
+    customer {
+      name
+      paymentTerms
+    }
+  }
+}
+
+view FeedbackFollowUp {
+  FeedbackRequest @where((status == "Sent") || (status == "Follow Up Due")) @orderBy(sentAt) {
+    track
+    status
+    sentAt
+    followUpAt
+    customer {
+      name
+      type
+    }
+    owner {
+      name
+    }
+    job {
+      serviceM8JobId
+      title
+    }
+  }
+}
+
+view UnpaidInvoices for Accounts @layout("table") {
+  Invoice @where((((status == "Issued") || (status == "Part Paid")) || (status == "Overdue")) && (balanceDue > 0)) @orderBy(dueDate) {
+    number
+    status
+    dueDate
+    total
+    depositDeducted
+    amountPaid
+    recordedPayments
+    balanceDue
+    job {
+      serviceM8JobId
+      title
+      customer {
+        name
+      }
+    }
+  }
+}
+
+view FailedInvoiceSync {
+  XeroInvoiceSync @where(status == "Error") @orderBy(syncedAt) {
+    xeroInvoiceId
+    status
+    syncedAt
+    error
+    invoice {
+      number
+      status
+      job {
+        serviceM8JobId
+        title
+      }
+    }
+  }
+}
+
+view FailedJobSync {
+  ServiceM8JobSync @where(status == "Error") @orderBy(syncedAt) {
+    serviceM8JobId
+    status
+    syncedAt
+    error
+    job {
+      title
+      stage
+      customer {
+        name
+      }
+    }
+  }
+}

@@ -1,0 +1,1702 @@
+scalar NZD = Currency(format: "$1,000.00")
+
+# Roles are independent relay memberships, granted separately from business records.
+# Combine roles for staff who cover several responsibilities. Auditor grants reads only.
+
+"""Maintains the staff, company and contact directories."""
+role OfficeAdmin
+
+"""Controls acquisition, feasibility, development setup and appointments."""
+role DevelopmentManager
+
+"""Manages trade procurement, subcontracts, variations and claim assessments."""
+role QuantitySurveyor
+
+"""Coordinates programme, site records, inspections and defect closure."""
+role SiteManager
+
+"""Maintains buyers, sales and purchaser communication."""
+role SalesConsultant
+
+"""Records supplier payments and settlement completion."""
+role Accounts
+
+"""Reads the development portfolio without changing it."""
+role Auditor
+
+"""Authorises variation decisions and trade-package awards. Grant separately from job titles."""
+role CommercialApprover
+
+"""Verifies RFI responses and completed rectification before closure."""
+role DeliveryReviewer
+
+"""Approves purchaser communications. Sending is recorded separately; no email is sent by an action."""
+role CommunicationsReviewer
+
+enum RiskRating {
+  Low
+  Medium
+  High
+  Critical
+}
+
+enum StageStatus {
+  "Not Started"
+  "In Progress"
+  Delayed
+  Complete
+}
+
+enum CoordinationStatus {
+  Draft
+  Open
+  Answered
+  Closed
+  Cancelled
+}
+
+model Staff {
+  @icon("id-card")
+
+  fields {
+    identity String @unique
+    name String @title
+    email String @unique
+    role enum { Director "General Manager" "Development Manager" "Delivery Lead" "Project Manager" Estimator "Quantity Surveyor" "Finance Manager" "Accounts Administrator" "Sales Consultant" "Customer Journey Manager" }
+    active Boolean
+  }
+
+  actions {
+    create createStaff(id, identity, name, email, role, active) by OfficeAdmin
+    update updateStaff(id) with (name, email, role, active) by OfficeAdmin
+  }
+
+  reads {
+    OfficeAdmin, Auditor
+  }
+}
+
+model Company {
+  @comments
+  @icon("briefcase")
+
+  """The company's people, who see and claim on its subcontracts."""
+  role Subcontractor managed by DevelopmentManager
+
+  fields {
+    name String @title
+    legalName String?
+    type enum { Landowner Consultant Subcontractor Supplier Lender "Sales Agency" Solicitor "Mortgage Broker" }
+    nzbn String?
+    gstNumber String?
+    address String?
+  }
+
+  actions {
+    create createCompany(id, name, legalName, type, nzbn, gstNumber, address) by OfficeAdmin, QuantitySurveyor
+    update updateCompany(id) with (name, legalName, type, nzbn, gstNumber, address) by OfficeAdmin, QuantitySurveyor
+  }
+
+  reads {
+    OfficeAdmin, QuantitySurveyor, Auditor
+    """Firm names for linking a buyer's solicitor or mortgage broker contact."""
+    SalesConsultant
+  }
+}
+
+model Contact {
+  @icon("contact")
+
+  fields {
+    company Company
+    name String @title
+    role String?
+    email String?
+    phone String?
+  }
+
+  actions {
+    create createContact(id, company, name, role, email, phone) by OfficeAdmin, DevelopmentManager, SalesConsultant
+    update updateContact(id) with (company, name, role, email, phone) by OfficeAdmin, DevelopmentManager, SalesConsultant
+  }
+
+  reads {
+    OfficeAdmin, DevelopmentManager, SalesConsultant, Auditor
+  }
+}
+
+model SiteOpportunity {
+  @comments
+  @icon("map-pin")
+
+  fields {
+    name String @title
+    address String
+    landowner Company?
+    source String
+    status enum { Lead Screening "Due Diligence" "Under Offer" Acquired Rejected "On Hold" }
+    developmentManager Staff
+    siteAreaM2 Int? @suffix("m²")
+    zoning String?
+    existingUse String?
+    askingPrice NZD?
+    targetSettlementDate Date?
+    planningRisk RiskRating
+    civilRisk RiskRating
+    marketRisk RiskRating
+    notes Document?
+    """Due diligence file: title, LIM, geotech and survey reports."""
+    dueDiligence File[]
+  }
+
+  actions {
+    create createSiteOpportunity(id, name, address, landowner, source, status, developmentManager, siteAreaM2, zoning, existingUse, askingPrice, targetSettlementDate, planningRisk, civilRisk, marketRisk, notes, dueDiligence) by DevelopmentManager
+    update updateSiteOpportunity(id) with (name, address, landowner, source, status, developmentManager, siteAreaM2, zoning, existingUse, askingPrice, targetSettlementDate, planningRisk, civilRisk, marketRisk, notes, dueDiligence) by DevelopmentManager
+  }
+
+  reads {
+    DevelopmentManager, Auditor
+  }
+}
+
+# The cost build-up is spelled out three times because a computed field cannot
+# reference another computed field yet, so margin cannot read totalCost.
+model Feasibility {
+  @comments
+  @icon("calculator")
+  @unique(opportunity, revision)
+
+  fields {
+    opportunity SiteOpportunity @relation("feasibilities")
+    revision Int
+    unitYield Int
+    landCost NZD
+    constructionCost NZD
+    professionalFees NZD
+    financeCost NZD
+    contingency NZD
+    grossRevenue NZD
+    decision enum { Investigate Proceed Revise Hold Reject }
+    reviewedAt DateTime
+    notes Document?
+    """The feasibility model this revision's figures were taken from."""
+    workbook File?
+
+    totalCost NZD @computed((((landCost + constructionCost) + professionalFees) + financeCost) + contingency)
+
+    margin NZD @computed(((((grossRevenue - landCost) - constructionCost) - professionalFees) - financeCost) - contingency)
+
+    marginPercent Float @computed((grossRevenue == 0) ? 0 : round(((((((grossRevenue - landCost) - constructionCost) - professionalFees) - financeCost) - contingency) / grossRevenue) * 100, 1))
+
+    number Int @sequence
+    label String @computed((("Feasibility #" + number) + " rev ") + revision) @title
+  }
+
+  actions {
+    create createFeasibility(id, opportunity, revision, unitYield, landCost, constructionCost, professionalFees, financeCost, contingency, grossRevenue, decision, reviewedAt, notes, workbook) by DevelopmentManager
+    update updateFeasibility(id) with (unitYield, landCost, constructionCost, professionalFees, financeCost, contingency, grossRevenue, decision, reviewedAt, notes, workbook) by DevelopmentManager
+  }
+
+  reads {
+    DevelopmentManager, Auditor
+  }
+}
+
+model Development {
+  @comments
+  @icon("building")
+
+  fields {
+    opportunity SiteOpportunity
+    feasibility Feasibility
+    code String @unique
+    name String @title
+    address String
+    status enum { Feasibility Design Consenting Procurement Construction Selling Settlement Complete "On Hold" }
+    developmentManager Staff
+    projectManager Staff?
+    startDate Date?
+    targetCompletion Date?
+    actualCompletion Date?
+    progressPercent Int
+    """Gross floor area built, including garages and circulation; the denominator for build rates."""
+    grossFloorAreaM2 Int @suffix("m²")
+    residentSocietyNotes Document?
+    """Resource and building consents, approved plans and compliance certificates."""
+    approvals File[]
+  }
+
+  actions {
+    create createDevelopment(id, opportunity, feasibility, code, name, address, status, developmentManager, projectManager, startDate, targetCompletion, actualCompletion, progressPercent, grossFloorAreaM2, residentSocietyNotes, approvals) by DevelopmentManager
+    update updateDevelopment(id) with (name, address, status, developmentManager, projectManager, startDate, targetCompletion, actualCompletion, progressPercent, grossFloorAreaM2, residentSocietyNotes, approvals) by DevelopmentManager
+  }
+
+  reads {
+    """Everyone working on or reviewing for a development reads it whole; its budget and forecasts are its finance record's."""
+    SiteManager, SalesConsultant, QuantitySurveyor, CommercialApprover, DeliveryReviewer
+    DevelopmentManager, Auditor
+  }
+}
+
+"""A development's budget and forecasts: the development manager's, kept apart from the record everyone on site reads."""
+model DevelopmentFinance {
+  @icon("banknote")
+
+  fields {
+    development Development @unique @relation("finance") @cascade
+    budget NZD
+    forecastCost NZD
+    forecastRevenue NZD
+
+    """Forecast revenue less forecast cost."""
+    forecastMargin NZD @computed(forecastRevenue - forecastCost)
+    """Forecast against budget; positive is an overrun."""
+    costVariance NZD @computed(forecastCost - budget)
+  }
+
+  actions {
+    create createDevelopmentFinance(id, development, budget, forecastCost, forecastRevenue) by DevelopmentManager
+    update updateDevelopmentFinance(id) with (budget, forecastCost, forecastRevenue) by DevelopmentManager
+  }
+
+  reads {
+    DevelopmentManager, Auditor
+  }
+}
+
+model DevelopmentStage {
+  @comments
+  @icon("milestone")
+  @unique(development, type)
+
+  fields {
+    development Development @relation("stages") @cascade
+    type enum { Acquisition Design "Resource Consent" "Building Consent" Procurement Construction "Code Compliance" Settlement }
+    status StageStatus
+    owner Staff
+    plannedStart Date?
+    plannedFinish Date?
+    actualStart Date?
+    actualFinish Date?
+    notes Document?
+    number Int @sequence
+    label String @computed((("Stage #" + number) + " · ") + type) @title
+  }
+
+  actions {
+    create createDevelopmentStage(id, development, type, status, owner, plannedStart, plannedFinish, actualStart, actualFinish, notes) by DevelopmentManager, SiteManager
+    update updateDevelopmentStage(id) with (status, owner, plannedStart, plannedFinish, actualStart, actualFinish, notes) by DevelopmentManager, SiteManager
+  }
+
+  reads {
+    DevelopmentManager, SiteManager, Auditor
+  }
+}
+
+model Unit {
+  @comments
+  @icon("house")
+  @unique(development, number)
+
+  fields {
+    development Development @relation("units")
+    number String
+    address String @title
+    status enum { Withheld Available Reserved Conditional Unconditional Settled }
+    bedrooms Int
+    bathrooms Float
+    carpark String?
+    interiorAreaM2 Int @suffix("m²")
+    lotAreaM2 Int? @suffix("m²")
+    askingPrice NZD
+    fixedPrice Boolean
+    targetCompletion Date?
+    actualCompletion Date?
+
+    """Asking price per square metre of interior area, for comparing the mix."""
+    pricePerM2 NZD @computed((interiorAreaM2 == 0) ? 0 : round(askingPrice / interiorAreaM2)) @suffix("/m²")
+  }
+
+  actions {
+    create createUnit(id, development, number, address, status, bedrooms, bathrooms, carpark, interiorAreaM2, lotAreaM2, askingPrice, fixedPrice, targetCompletion, actualCompletion) by DevelopmentManager, SalesConsultant
+    update updateUnit(id) with (address, status, bedrooms, bathrooms, carpark, interiorAreaM2, lotAreaM2, askingPrice, fixedPrice, targetCompletion, actualCompletion) by DevelopmentManager, SalesConsultant
+  }
+
+  reads {
+    DevelopmentManager, SalesConsultant, Auditor
+  }
+}
+
+model ConsultantAppointment {
+  @comments
+  @icon("ruler")
+
+  fields {
+    development Development @relation("appointments")
+    consultant Company
+    discipline String
+    status enum { Proposed Engaged Complete Terminated }
+    scope String
+    fee NZD
+    appointedAt Date?
+    completedAt Date?
+    """The signed engagement letter setting out scope and fees."""
+    engagementLetter File?
+    number Int @sequence
+    label String @computed((("Appointment #" + number) + " · ") + discipline) @title
+  }
+
+  actions {
+    create createConsultantAppointment(id, development, consultant, discipline, status, scope, fee, appointedAt, completedAt, engagementLetter) by DevelopmentManager
+    update updateConsultantAppointment(id) with (consultant, discipline, status, scope, fee, appointedAt, completedAt, engagementLetter) by DevelopmentManager
+  }
+
+  reads {
+    DevelopmentManager, Auditor
+  }
+}
+
+"""One portfolio-wide cost code list, so the same work is coded the same way on every development."""
+model CostCode {
+  @icon("tag")
+
+  fields {
+    code String @unique
+    title String @title
+    category enum { Land "Professional Fees" Consents Construction Finance Marketing Contingency }
+    """What belongs under this code, so coding stays consistent between developments."""
+    description String?
+  }
+
+  actions {
+    create createCostCode(id, code, title, category, description) by QuantitySurveyor
+    update updateCostCode(id) with (title, category, description) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, DevelopmentManager, Auditor, CommercialApprover, DeliveryReviewer
+  }
+}
+
+"""Procurement scope, saved recommendation and award decision; forecasts remain editable during delivery."""
+model TradePackage {
+  @comments
+  @icon("package")
+  @id(development, costCode)
+
+  fields {
+    development Development @relation("tradePackages")
+    costCode CostCode @relation("packages")
+    title String @title
+    status enum { Planning Tendering Negotiation Awarded "In Progress" Complete }
+    budget NZD
+    forecast NZD
+    owner Staff
+    """Tender scope and exclusions; agents can use this to compare offers."""
+    scope Document?
+    """Tender drawings, contractor quotes and pricing schedules supporting the recommendation."""
+    tenderDocuments File[]
+    """Saved commercial recommendation, including qualifications and source references."""
+    recommendation Document?
+    recommendedContractor Company?
+    awardValue NZD?
+    awardedAt DateTime?
+    plannedStart Date?
+    plannedFinish Date?
+
+    """Forecast against budget; positive is an overrun."""
+    variance NZD @computed(forecast - budget)
+    """Forecast per square metre of the development's gross floor area; compare it across developments by cost code."""
+    ratePerM2 NZD @computed((development.grossFloorAreaM2 == 0) ? 0 : round(forecast / development.grossFloorAreaM2)) @suffix("/m²")
+  }
+
+  actions {
+    create createTradePackage(id, development, costCode, title, budget, forecast, owner, plannedStart, plannedFinish, scope, tenderDocuments) by QuantitySurveyor {
+      status = "Planning"
+    }
+    update updateTradePackage(id) with (title, budget, scope, recommendation, recommendedContractor, awardValue, tenderDocuments) where (((status == "Planning") || (status == "Tendering")) || (status == "Negotiation")) by QuantitySurveyor
+    update updateTradePackageDelivery(id) with (forecast, owner, plannedStart, plannedFinish) where (status != "Complete") by QuantitySurveyor
+    update beginTendering(id) where (((status == "Planning") && (scope != null)) && (budget > 0)) by QuantitySurveyor {
+      status = "Tendering"
+    }
+    update beginNegotiation(id) where (status == "Tendering") by QuantitySurveyor {
+      status = "Negotiation"
+    }
+    """Approve the saved recommendation and award value. Does not create or send a subcontract."""
+    update awardTradePackage(id) where ((((status == "Negotiation") && (recommendation != null)) && (recommendedContractor != null)) && (awardValue > 0)) by CommercialApprover {
+      status = "Awarded"
+      awardedAt = ctx.now
+    }
+    update startTradePackage(id) where (status == "Awarded") by QuantitySurveyor {
+      status = "In Progress"
+    }
+    update completeTradePackage(id) where (status == "In Progress") by DeliveryReviewer {
+      status = "Complete"
+    }
+  }
+
+  reads {
+    QuantitySurveyor, Auditor, CommercialApprover, DeliveryReviewer
+  }
+}
+
+model Subcontract {
+  @comments
+  @icon("scroll-text")
+
+  fields {
+    development Development @relation("subcontracts")
+    tradePackage TradePackage @relation("subcontracts")
+    contractor Company
+    number String @unique
+    status enum { Draft Submitted Approved Complete Terminated }
+    value NZD
+    retentionPercent Float
+    startDate Date?
+    completionDate Date?
+    """The subcontract as signed by both parties."""
+    signedContract File?
+
+    """Retention allowance calculated on the full contract value, not cash withheld."""
+    contractRetentionAllowance NZD @computed(round((value * retentionPercent) / 100))
+    """Certified, part-paid and paid claim amounts only, before tax."""
+    approvedToDate NZD? @computed(sum(claims.certifiedAmount))
+    """Cash paid across every claim, tax included."""
+    paidToDate NZD? @computed(sum(claims.paidAmount))
+  }
+
+  actions {
+    create createSubcontract(id, development, tradePackage, contractor, number, status, value, retentionPercent, startDate, completionDate) by QuantitySurveyor
+    update updateSubcontract(id) with (tradePackage, contractor, status, value, retentionPercent, startDate, completionDate, signedContract) by QuantitySurveyor
+  }
+
+  reads {
+    QuantitySurveyor, CommercialApprover, Auditor
+  }
+}
+
+"""What a subcontractor sees of their subcontract: its number, status, value and dates."""
+model SubcontractPortal derives Subcontract {
+  @comments
+  @icon("scroll-text")
+
+  fields {
+    number String = base.number @title
+    status SubcontractStatus = base.status
+    value NZD = base.value
+    retentionPercent Float = base.retentionPercent
+    startDate Date? = base.startDate
+    completionDate Date? = base.completionDate
+  }
+
+  reads {
+    base.contractor.Subcontractor
+  }
+}
+
+model ProgrammeMilestone {
+  @comments
+  @icon("flag")
+  @unique(development, sequence)
+
+  fields {
+    development Development
+    name String @title
+    sequence Int
+    status StageStatus
+    plannedDate Date
+    forecastDate Date
+    actualDate Date?
+    owner Staff
+    notes Document?
+  }
+
+  actions {
+    create createProgrammeMilestone(id, development, name, sequence, status, plannedDate, forecastDate, actualDate, owner, notes) by SiteManager
+    update updateProgrammeMilestone(id) with (name, sequence, status, plannedDate, forecastDate, actualDate, owner, notes) by SiteManager
+  }
+
+  reads {
+    SiteManager, Auditor
+  }
+}
+
+"""Design question and saved consultant response; delivery review closes the record."""
+model RFI {
+  @comments
+  @icon("circle-help")
+  @unique(development, number)
+
+  fields {
+    development Development @relation("rfis")
+    number String
+    subject String @title
+    discipline String
+    status CoordinationStatus
+    raisedBy Staff
+    assignedTo Company?
+    raisedAt DateTime
+    dueAt DateTime?
+    answeredAt DateTime?
+    """The question, supporting detail and source references to be resolved."""
+    question Document?
+    """Concise answer saved before marking the RFI answered."""
+    response String?
+    responseDetail Document?
+    """Reference drawings, markups and consultant response files, locked once answered."""
+    attachments File[]
+    closedAt DateTime?
+  }
+
+  actions {
+    create createRFI(id, development, number, subject, discipline, raisedBy, assignedTo, dueAt, question, attachments) by SiteManager {
+      status = "Draft"
+      raisedAt = ctx.now
+    }
+    update updateRFIDraft(id) with (subject, discipline, assignedTo, dueAt, question, attachments) where (status == "Draft") by SiteManager
+    update openRFI(id) where ((((status == "Draft") && (question != null)) && (subject != "")) && (assignedTo != null)) by SiteManager {
+      status = "Open"
+    }
+    """Save the drafted response before answering. The original question remains unchanged."""
+    update updateRFI(id) with (assignedTo, dueAt, response, responseDetail, attachments) where (status == "Open") by SiteManager
+    update answerRFI(id) where (((status == "Open") && (response != null)) && (response != "")) by SiteManager {
+      status = "Answered"
+      answeredAt = ctx.now
+    }
+    update closeRFI(id) where (status == "Answered") by DeliveryReviewer {
+      status = "Closed"
+      closedAt = ctx.now
+    }
+    update reopenRFI(id) where ((status == "Answered") || (status == "Closed")) by DeliveryReviewer {
+      status = "Open"
+      answeredAt = null
+      closedAt = null
+    }
+    update cancelRFI(id) where ((status == "Draft") || (status == "Open")) by SiteManager {
+      status = "Cancelled"
+    }
+  }
+
+  reads {
+    SiteManager, Auditor, DeliveryReviewer
+  }
+}
+
+model SiteInstruction {
+  @comments
+  @icon("megaphone")
+  @unique(development, number)
+
+  fields {
+    development Development
+    number String
+    title String @title
+    status CoordinationStatus
+    issuedBy Staff
+    recipient Company
+    issuedAt DateTime
+    description String
+    costImpact NZD?
+    timeImpactDays Int?
+  }
+
+  actions {
+    create createSiteInstruction(id, development, number, title, status, issuedBy, recipient, issuedAt, description, costImpact, timeImpactDays) by SiteManager
+    update updateSiteInstruction(id) with (title, status, recipient, description, costImpact, timeImpactDays) by SiteManager
+  }
+
+  reads {
+    SiteManager, Auditor
+  }
+}
+
+"""Suggested commercial change; amounts are fixed when submitted for a decision."""
+model Variation {
+  @comments
+  @icon("file-pen")
+  @unique(development, number)
+
+  fields {
+    development Development
+    subcontract Subcontract?
+    number String
+    title String @title
+    source enum { Design Client Contractor "Site Condition" }
+    status enum { Draft Submitted Approved Rejected Withdrawn }
+    amount NZD
+    timeImpactDays Int
+    submittedAt DateTime?
+    decidedAt DateTime?
+    description String
+    """Instructions, drawings and pricing backup for the change."""
+    supportingDocuments File[]
+  }
+
+  actions {
+    create createVariation(id, development, subcontract, number, title, source, amount, timeImpactDays, description, supportingDocuments) by QuantitySurveyor {
+      status = "Draft"
+    }
+    update updateVariation(id) with (subcontract, title, source, amount, timeImpactDays, description, supportingDocuments) where (status == "Draft") by QuantitySurveyor
+    update submitVariation(id) where ((((((status == "Draft") && (title != null)) && (title != "")) && (description != null)) && (description != "")) && (amount != null)) by QuantitySurveyor {
+      status = "Submitted"
+      submittedAt = ctx.now
+    }
+    update approveVariation(id) where (status == "Submitted") by CommercialApprover {
+      status = "Approved"
+      decidedAt = ctx.now
+    }
+    update rejectVariation(id) where (status == "Submitted") by CommercialApprover {
+      status = "Rejected"
+      decidedAt = ctx.now
+    }
+    update withdrawVariation(id) where ((status == "Draft") || (status == "Submitted")) by QuantitySurveyor {
+      status = "Withdrawn"
+      decidedAt = ctx.now
+    }
+  }
+
+  reads {
+    QuantitySurveyor, Auditor, CommercialApprover
+  }
+}
+
+"""Reusable subcontract schedule items, matching the payments schema's Item model."""
+model SubcontractItem {
+  fields {
+    subcontract Subcontract @relation("items") @cascade
+    type enum { BaseContract Variation Materials Provisional Margin }
+    title String @title
+    quotedAmount NZD
+    claimedToDate NZD @computed(sum(lines.amount))
+  }
+
+  actions {
+    create createSubcontractItem(id, subcontract, type, title, quotedAmount) by QuantitySurveyor
+    update updateSubcontractItem(id) with (type, title, quotedAmount) by QuantitySurveyor
+  }
+
+  reads {
+    subcontract.contractor.Subcontractor
+    QuantitySurveyor, Accounts, Auditor
+  }
+}
+
+model SupplierClaim {
+  @comments
+  @icon("wallet")
+  @unique(subcontract, number)
+
+  fields {
+    subcontract Subcontract @relation("claims")
+    number Int
+    reference Int @sequence
+    periodTo Date
+    status enum { Draft Submitted Assessed Certified "Part Paid" Paid Disputed }
+    """The supplier's stated pre-tax total, retained from the PDF for reconciliation."""
+    claimedAmount NZD
+    lineClaimedAmount NZD @computed(sum(lines.amount))
+    claimedTax NZD @computed(sum(lines.tax))
+    """The QS's saved assessment total; reconcile against assessedLineAmount before certification."""
+    approvedAmount NZD
+    assessedLineAmount NZD @computed(sum(lines.approvedAmount))
+    retention NZD
+    """Assessed GST after retention; imported supplier tax is separately totalled in claimedTax."""
+    gst NZD
+    dueDate Date
+    paidAmount NZD
+    """The subcontractor's claim or invoice as received."""
+    sourceDocument File?
+    """Photos, dockets and timesheets the subcontractor sent to support the claim."""
+    supportingDocuments File[]
+
+    """Only certified claims contribute to the subcontract's approved total."""
+    certifiedAmount NZD @computed((((status == "Certified") || (status == "Part Paid")) || (status == "Paid")) ? approvedAmount : 0)
+    """Assessed amount less retention, tax included; certification is tracked by status."""
+    total NZD @computed((approvedAmount - retention) + gst)
+    """Still owed to the subcontractor."""
+    outstanding NZD @computed(((approvedAmount - retention) + gst) - paidAmount)
+  }
+
+  actions {
+    update recordSupplierPayment(id) with (paidAmount) by Accounts
+    """Receive the supplier's claim header, then import its lines; assessment and payment stay internal."""
+    create submitSupplierClaim(id, subcontract, number, periodTo, claimedAmount, dueDate, sourceDocument, supportingDocuments) by subcontract.contractor.Subcontractor {
+      status = "Submitted"
+      approvedAmount = 0
+      retention = 0
+      gst = 0
+      paidAmount = 0
+    }
+    create createSupplierClaim(id, subcontract, number, periodTo, status, claimedAmount, approvedAmount, retention, gst, dueDate, paidAmount, sourceDocument, supportingDocuments) by QuantitySurveyor
+    update updateSupplierClaim(id) with (periodTo, status, claimedAmount, approvedAmount, retention, gst, dueDate, paidAmount, sourceDocument, supportingDocuments) by QuantitySurveyor
+  }
+
+  reads {
+    Accounts
+    QuantitySurveyor, CommercialApprover, Auditor
+  }
+}
+
+"""What a subcontractor sees of a claim on their subcontract: what they claimed and what was assessed, retained and paid, with the documents behind it."""
+model SupplierClaimPortal derives SupplierClaim {
+  @comments
+  @icon("wallet")
+
+  fields {
+    label String = "Claim #" + base.number @title
+    subcontract SubcontractPortal = base.subcontract
+    number Int = base.number
+    periodTo Date = base.periodTo
+    status SupplierClaimStatus = base.status
+    claimedAmount NZD = base.claimedAmount
+    lineClaimedAmount NZD? = sum(base.lines.amount)
+    claimedTax NZD? = sum(base.lines.tax)
+    approvedAmount NZD = base.approvedAmount
+    assessedLineAmount NZD? = sum(base.lines.approvedAmount)
+    retention NZD = base.retention
+    gst NZD = base.gst
+    dueDate Date = base.dueDate
+    paidAmount NZD = base.paidAmount
+    sourceDocument File? = base.sourceDocument
+    supportingDocuments File[] = base.supportingDocuments
+  }
+
+  reads {
+    base.subcontract.contractor.Subcontractor
+  }
+}
+
+"""A current-period claim row linked to a subcontract item, with separate internal assessment."""
+model SupplierClaimLine {
+  @comments
+
+  fields {
+    name String @title
+    claim SupplierClaim @relation("lines") @cascade
+    item SubcontractItem @relation("lines")
+    amount NZD
+    tax NZD
+    unitPrice NZD
+    totalPrice NZD
+    quantity Decimal @computed((unitPrice == 0) ? 0 : round(totalPrice / unitPrice, 4))
+    reference String?
+    """One-based page in the parent claim's sourceDocument."""
+    sourcePage Int?
+    approvedAmount NZD
+    assessmentReason String?
+  }
+
+  actions {
+    create createSupplierClaimLine(id, claim, item, name, amount, tax, unitPrice, totalPrice, reference, sourcePage) where ((item.subcontract == claim.subcontract) && ((claim.status == "Draft") || (claim.status == "Submitted"))) by QuantitySurveyor, claim.subcontract.contractor.Subcontractor {
+      approvedAmount = 0
+    }
+    """Claim and item links are fixed at creation so a row cannot cross supplier boundaries."""
+    update updateSupplierClaimLine(id) with (name, amount, tax, unitPrice, totalPrice, reference, sourcePage) where ((claim.status == "Draft") || (claim.status == "Submitted")) by QuantitySurveyor, claim.subcontract.contractor.Subcontractor {
+      approvedAmount = 0
+      assessmentReason = null
+    }
+    delete deleteSupplierClaimLine(id) where ((claim.status == "Draft") || (claim.status == "Submitted")) by QuantitySurveyor, claim.subcontract.contractor.Subcontractor
+    update assessSupplierClaimLine(id) with (approvedAmount, assessmentReason) where ((((claim.status == "Draft") || (claim.status == "Submitted")) || (claim.status == "Assessed")) || (claim.status == "Disputed")) by QuantitySurveyor
+  }
+
+  reads {
+    claim.subcontract.contractor.Subcontractor
+    """A line's claim and item share one subcontract, so this is the same subcontractor, as the item's totals reach them."""
+    item.subcontract.contractor.Subcontractor
+    QuantitySurveyor, CommercialApprover, Accounts, Auditor
+  }
+}
+
+model QualityInspection {
+  @comments
+  @icon("clipboard-check")
+
+  fields {
+    development Development
+    unit Unit?
+    type enum { Foundations Framing Envelope Services Finishes "Code Compliance" Handover }
+    status enum { Scheduled Pass Conditional Fail }
+    inspector Staff
+    inspectedAt DateTime
+    location String
+    notes Document?
+    """Inspection photos, checklists and inspector reports."""
+    evidence File[]
+    number Int @sequence
+    label String @computed((((("Inspection #" + number) + " · ") + type) + " · ") + location) @title
+  }
+
+  actions {
+    create createQualityInspection(id, development, unit, type, status, inspector, inspectedAt, location, notes, evidence) by SiteManager
+    update updateQualityInspection(id) with (unit, type, status, inspector, inspectedAt, location, notes, evidence) by SiteManager
+  }
+
+  reads {
+    SiteManager, Auditor
+  }
+}
+
+"""Inspection finding with trade rectification evidence and delivery verification."""
+model Defect {
+  @comments
+  @icon("triangle-alert")
+
+  fields {
+    development Development @relation("defects")
+    unit Unit?
+    inspection QualityInspection?
+    title String @title
+    details String
+    location String
+    severity enum { Minor Major Critical }
+    status enum { Open "In Progress" "Ready for Review" Closed }
+    assignedTo Company?
+    raisedAt DateTime
+    dueAt DateTime?
+    closedAt DateTime?
+    """Photos of the defect as found and once fixed."""
+    photos Image[]
+    """Saved rectification summary required before review."""
+    resolutionSummary String?
+    resolutionNotes Document?
+  }
+
+  actions {
+    create createDefect(id, development, unit, inspection, title, details, location, severity, dueAt, photos) by SiteManager {
+      status = "Open"
+      raisedAt = ctx.now
+    }
+    update updateDefect(id) with (unit, inspection, title, details, location, severity, dueAt, photos) where ((status == "Open") || (status == "In Progress")) by SiteManager
+    update assignDefect(id) with (assignedTo) where ((status == "Open") || (status == "In Progress")) by SiteManager
+    update beginDefectRectification(id) where ((status == "Open") && (assignedTo != null)) by SiteManager {
+      status = "In Progress"
+    }
+    update recordDefectResolution(id) with (resolutionSummary, resolutionNotes, photos) where (status == "In Progress") by SiteManager
+    update recordRectification(id) where ((((status == "In Progress") && (assignedTo != null)) && (resolutionSummary != null)) && (resolutionSummary != "")) by SiteManager {
+      status = "Ready for Review"
+    }
+    update submitDefectForReview(id) where ((((status == "In Progress") && (assignedTo != null)) && (resolutionSummary != null)) && (resolutionSummary != "")) by SiteManager {
+      status = "Ready for Review"
+    }
+    update closeDefect(id) where (status == "Ready for Review") by DeliveryReviewer {
+      status = "Closed"
+      closedAt = ctx.now
+    }
+    update reopenDefect(id) where ((status == "Closed") || (status == "Ready for Review")) by DeliveryReviewer {
+      status = "In Progress"
+      closedAt = null
+      resolutionSummary = null
+      resolutionNotes = null
+    }
+  }
+
+  reads {
+    SiteManager, Auditor, DeliveryReviewer
+  }
+}
+
+model Buyer {
+  @comments
+  @icon("user")
+
+  """The buyer and those buying with them, who read their purchases and the updates sent on them."""
+  role Buyer managed by SalesConsultant
+
+  fields {
+    name String @title
+    email String @unique
+    phone String?
+    type enum { "First Home Buyer" "Owner Occupier" Investor }
+    solicitor Contact?
+    mortgageAdvisor Contact?
+  }
+
+  actions {
+    create createBuyer(id, name, email, phone, type, solicitor, mortgageAdvisor) by SalesConsultant
+    update updateBuyer(id) with (name, email, phone, type, solicitor, mortgageAdvisor) by SalesConsultant
+  }
+
+  reads {
+    SalesConsultant, Auditor
+  }
+}
+
+model Sale {
+  @comments
+  @icon("handshake")
+
+  fields {
+    unit Unit
+    buyer Buyer
+    salesConsultant Staff
+    status enum { Enquiry Reserved Conditional Unconditional Settled Cancelled }
+    salePrice NZD
+    depositPercent Float
+    """Deposit the agreement calls for, at this sale's percentage."""
+    depositAmount NZD @computed(round((salePrice * depositPercent) / 100))
+    """Payable on settlement, once the deposit is allowed for."""
+    balanceOnSettlement NZD @computed(salePrice - round((salePrice * depositPercent) / 100))
+    offerDate Date?
+    agreementDate Date?
+    unconditionalDate Date?
+    targetSettlementDate Date?
+    """The signed sale and purchase agreement."""
+    agreement File?
+    number Int @sequence
+  }
+
+  actions {
+    create createSale(id, unit, buyer, salesConsultant, status, salePrice, depositPercent, offerDate, agreementDate, unconditionalDate, targetSettlementDate, agreement) by SalesConsultant
+    update updateSale(id) with (buyer, salesConsultant, status, salePrice, depositPercent, offerDate, agreementDate, unconditionalDate, targetSettlementDate, agreement) by SalesConsultant
+  }
+
+  reads {
+    Accounts
+    SalesConsultant, Auditor
+    """Reviewing a purchaser update means knowing whose sale and which home it is about."""
+    CommunicationsReviewer
+  }
+}
+
+"""What a buyer sees of their purchase: the home it is."""
+model SalePortal derives Sale {
+  @icon("handshake")
+
+  fields {
+    unitNumber String = base.unit.number
+    unitAddress String = base.unit.address @title
+  }
+
+  reads {
+    base.buyer.Buyer
+  }
+}
+
+"""Purchaser communication drafted from delivery records, reviewed, then recorded as sent externally."""
+model BuyerUpdate {
+  @comments
+  @icon("mail")
+
+  fields {
+    sale Sale @relation("buyerUpdates")
+    author Staff
+    title String
+    periodEnding Date
+    status enum { Draft "Awaiting Review" "Changes Requested" Approved Sent }
+    submittedAt DateTime?
+    approvedAt DateTime?
+    sentAt DateTime?
+    """Business reviewer; the signed commit identifies who actually approved."""
+    reviewer Staff?
+    reviewerFeedback Document?
+    """Drafted purchaser communication. Approval does not send it."""
+    draftContent Document?
+    """Purchaser update pack, reviewed and locked together with the drafted communication."""
+    attachments File[]
+    label String @computed((title + " · ") + periodEnding) @title
+    constructionSummary String
+    settlementActions String?
+    nextMilestone String?
+  }
+
+  actions {
+    create createBuyerUpdate(id, sale, author, title, periodEnding, constructionSummary, settlementActions, nextMilestone, reviewer, draftContent, attachments) by SalesConsultant {
+      status = "Draft"
+    }
+    update updateBuyerUpdate(id) with (author, title, periodEnding, constructionSummary, settlementActions, nextMilestone, reviewer, draftContent, attachments) where ((status == "Draft") || (status == "Changes Requested")) by SalesConsultant
+    update submitBuyerUpdate(id) where ((((((((status == "Draft") || (status == "Changes Requested")) && (reviewer != null)) && (draftContent != null)) && (constructionSummary != null)) && (constructionSummary != "")) && (title != null)) && (title != "")) by SalesConsultant {
+      status = "Awaiting Review"
+      submittedAt = ctx.now
+      approvedAt = null
+    }
+    update recordBuyerUpdateFeedback(id) with (reviewerFeedback) where (status == "Awaiting Review") by CommunicationsReviewer
+    update requestBuyerUpdateChanges(id) where ((status == "Awaiting Review") && (reviewerFeedback != null)) by CommunicationsReviewer {
+      status = "Changes Requested"
+    }
+    update approveBuyerUpdate(id) where (status == "Awaiting Review") by CommunicationsReviewer {
+      status = "Approved"
+      approvedAt = ctx.now
+    }
+    """Record an externally delivered, approved update. This action sends no email."""
+    update recordBuyerUpdateSent(id) where (status == "Approved") by CommunicationsReviewer {
+      status = "Sent"
+      sentAt = ctx.now
+    }
+  }
+
+  reads {
+    SalesConsultant, Auditor, CommunicationsReviewer
+  }
+}
+
+"""What a buyer sees of an update sent to them: the period, progress, what settlement needs and what comes next."""
+model BuyerUpdatePortal derives BuyerUpdate where (status == "Sent") {
+  @comments
+  @icon("mail")
+
+  fields {
+    label String = (base.title + " · ") + base.periodEnding @title
+    title String = base.title
+    periodEnding Date = base.periodEnding
+    sentAt DateTime? = base.sentAt
+    constructionSummary String = base.constructionSummary
+    settlementActions String? = base.settlementActions
+    nextMilestone String? = base.nextMilestone
+    sale SalePortal = base.sale
+  }
+
+  reads {
+    base.sale.buyer.Buyer
+  }
+}
+
+model PreSettlementInspection {
+  @comments
+  @icon("clipboard-list")
+
+  fields {
+    sale Sale
+    scheduledAt DateTime
+    completedAt DateTime?
+    status enum { Scheduled Inspected "Items Open" Ready Complete }
+    inspector Staff
+    purchaserPresent Boolean
+    notes Document?
+    openDefectCount Int
+    number Int @sequence
+  }
+
+  actions {
+    create createPreSettlementInspection(id, sale, scheduledAt, completedAt, status, inspector, purchaserPresent, notes, openDefectCount) by SiteManager, SalesConsultant
+    update updatePreSettlementInspection(id) with (scheduledAt, completedAt, status, inspector, purchaserPresent, notes, openDefectCount) by SiteManager, SalesConsultant
+  }
+
+  reads {
+    SiteManager, SalesConsultant, Auditor
+  }
+}
+
+model Settlement {
+  @comments
+  @icon("key-round")
+
+  fields {
+    sale Sale
+    status enum { Forecast Confirmed Delayed Settled }
+    forecastDate Date
+    confirmedDate Date?
+    settledAt DateTime?
+    balanceDue NZD
+    keysReleased Boolean
+    notes Document?
+    """The settlement statement from the buyer's solicitor."""
+    settlementStatement File?
+    number Int @sequence
+  }
+
+  actions {
+    create createSettlement(id, sale, status, forecastDate, confirmedDate, settledAt, balanceDue, keysReleased, notes, settlementStatement) by Accounts
+    update updateSettlement(id) with (status, forecastDate, confirmedDate, settledAt, balanceDue, keysReleased, notes, settlementStatement) by Accounts
+  }
+
+  reads {
+    Accounts, Auditor
+  }
+}
+
+# A view whose root is a model becomes a tab on that model's list, so each one
+# narrows to a state worth switching between. An unconditional rollup belongs on
+# the model as @computed, where it reaches every record's detail screen; a view
+# aggregate adds a column to one tab, and is the only form that can carry a
+# @where.
+
+view Pipeline for DevelopmentManager @layout("kanban", groupBy: status) {
+  SiteOpportunity @where((status != "Acquired") && (status != "Rejected")) @orderBy(targetSettlementDate) {
+    name
+    status
+    askingPrice
+    bestMargin: feasibilities @max(marginPercent)
+    targetSettlementDate
+    source
+    siteAreaM2
+    planningRisk
+    civilRisk
+    marketRisk
+    developmentManager {
+      name
+    }
+  }
+}
+
+view AcquiredSites {
+  SiteOpportunity @where(status == "Acquired") @orderBy(name) {
+    name
+    address
+    askingPrice
+    siteAreaM2
+    zoning
+    developmentManager {
+      name
+    }
+  }
+}
+
+view Consenting {
+  Development @where(((status == "Feasibility") || (status == "Design")) || (status == "Consenting")) @orderBy(targetCompletion) {
+    code
+    name
+    status
+    unitCount: units @count @suffix("units", singular: "unit")
+    finance {
+      budget
+      forecastMargin
+    }
+    targetCompletion
+    incompleteStages: stages @where(status != "Complete") @count @suffix("incomplete stages", singular: "incomplete stage")
+    developmentManager {
+      name
+    }
+  }
+}
+
+view OnSite for SiteManager @layout("kanban", groupBy: status) {
+  Development @where((status == "Procurement") || (status == "Construction")) @orderBy(targetCompletion) {
+    code
+    name
+    status
+    progressPercent
+    targetCompletion
+    openDefects: defects @where(status != "Closed") @count @suffix("open defects", singular: "open defect")
+    unitCount: units @count @suffix("units", singular: "unit")
+    finance {
+      budget
+      forecastCost
+      costVariance
+    }
+    tradeForecast: tradePackages @sum(forecast)
+    defectsForReview: defects @where(status == "Ready for Review") @count @suffix("defects for review", singular: "defect for review")
+    unansweredRFIs: rfis @where(status == "Open") @count @suffix("unanswered RFIs", singular: "unanswered RFI")
+    delayedStages: stages @where(status == "Delayed") @count @suffix("delayed stages", singular: "delayed stage")
+    projectManager {
+      name
+    }
+  }
+}
+
+view Settling {
+  Development @where(((status == "Selling") || (status == "Settlement")) || (status == "Complete")) @orderBy(actualCompletion: desc) {
+    code
+    name
+    status
+    unitCount: units @count @suffix("units", singular: "unit")
+    finance {
+      forecastRevenue
+      forecastMargin
+    }
+    actualCompletion
+    unsold: units @where((status == "Available") || (status == "Withheld")) @count @suffix("unsold units", singular: "unsold unit")
+    developmentManager {
+      name
+    }
+  }
+}
+
+view Unsold for SalesConsultant @layout("table") {
+  Unit @where((status == "Available") || (status == "Withheld")) @orderBy(number) {
+    number
+    status
+    bedrooms
+    bathrooms
+    interiorAreaM2
+    askingPrice
+    pricePerM2
+    targetCompletion
+    development {
+      code
+      name
+    }
+  }
+}
+
+view UnderContract {
+  Unit @where(((status == "Reserved") || (status == "Conditional")) || (status == "Unconditional")) @orderBy(targetCompletion) {
+    number
+    status
+    bedrooms
+    askingPrice
+    targetCompletion
+    development {
+      code
+      name
+    }
+  }
+}
+
+view UpcomingSettlements {
+  Settlement @where(status != "Settled") @orderBy(forecastDate) {
+    status
+    forecastDate
+    confirmedDate
+    balanceDue
+    keysReleased
+    sale {
+      salePrice
+      depositAmount
+      unit {
+        number
+        development {
+          code
+        }
+      }
+      buyer {
+        name
+      }
+    }
+  }
+}
+
+"""Settlements still to come, each on the day it is forecast. Dragging one to
+another day sets its forecast date through `updateSettlement`."""
+view SettlementCalendar @layout("calendar", date: forecastDate) {
+  Settlement @where(status != "Settled") @orderBy(forecastDate) {
+    status
+    forecastDate
+    confirmedDate
+    balanceDue
+    sale {
+      unit {
+        number
+        development {
+          code
+        }
+      }
+      buyer {
+        name
+      }
+    }
+  }
+}
+
+view ClaimsOutstanding for Accounts @layout("table") {
+  SupplierClaim @where(((status == "Certified") || (status == "Part Paid")) && (outstanding > 0)) @orderBy(dueDate) {
+    number
+    status
+    periodTo
+    dueDate
+    total
+    outstanding
+    subcontract {
+      number
+      contractor {
+        name
+      }
+      tradePackage {
+        costCode {
+          code
+        }
+        title
+      }
+    }
+  }
+}
+
+view OpenDefects {
+  Defect @where(status != "Closed") @orderBy(dueAt) {
+    title
+    severity
+    status
+    location
+    raisedAt
+    dueAt
+    development {
+      code
+      name
+    }
+    unit {
+      number
+    }
+    assignedTo {
+      name
+    }
+  }
+}
+
+view OverBudgetPackages {
+  TradePackage @where(variance > 0) @orderBy(variance: desc) {
+    costCode {
+      code
+    }
+    title
+    status
+    budget
+    forecast
+    variance
+    committed: subcontracts @sum(value)
+    development {
+      code
+      name
+    }
+    owner {
+      name
+    }
+  }
+}
+
+view PackagesToAward {
+  TradePackage @where((status == "Tendering") || (status == "Negotiation")) @orderBy(plannedStart) {
+    costCode {
+      code
+    }
+    title
+    status
+    budget
+    forecast
+    plannedStart
+    development {
+      code
+      name
+    }
+    owner {
+      name
+    }
+  }
+}
+
+view OpenRFIs {
+  RFI @where(status == "Open") @orderBy(dueAt) {
+    number
+    subject
+    discipline
+    raisedAt
+    dueAt
+    development {
+      code
+      name
+    }
+    assignedTo {
+      name
+    }
+  }
+}
+
+# Rows sharing a cost code sit together, so one trade's rate reads across developments.
+view BuildRates {
+  TradePackage @orderBy(costCode.code) {
+    costCode {
+      code
+      title
+    }
+    development {
+      code
+      name
+      grossFloorAreaM2
+    }
+    status
+    forecast
+    ratePerM2
+  }
+}
+
+view PendingVariations {
+  Variation @where(status == "Submitted") @orderBy(submittedAt) {
+    number
+    title
+    source
+    amount
+    timeImpactDays
+    submittedAt
+    development {
+      code
+      name
+    }
+    subcontract {
+      number
+      contractor {
+        name
+      }
+    }
+  }
+}
+
+view ClaimsToAssess {
+  SupplierClaim @where(((status == "Draft") || (status == "Submitted")) || (status == "Assessed")) @orderBy(dueDate) {
+    number
+    status
+    periodTo
+    dueDate
+    claimedAmount
+    lineClaimedAmount
+    claimedTax
+    approvedAmount
+    assessedLineAmount
+    subcontract {
+      number
+      contractor {
+        name
+      }
+    }
+  }
+}
+
+view DisputedClaims {
+  SupplierClaim @where(status == "Disputed") @orderBy(dueDate) {
+    number
+    periodTo
+    dueDate
+    claimedAmount
+    approvedAmount
+    outstanding
+    subcontract {
+      number
+      contractor {
+        name
+      }
+    }
+  }
+}
+
+view AnsweredRFIs {
+  RFI @where(status == "Answered") @orderBy(answeredAt) {
+    subject
+    response
+    answeredAt
+    development {
+      name
+    }
+    assignedTo {
+      name
+    }
+  }
+}
+
+view TenderingPackages {
+  TradePackage @where(status == "Tendering") @orderBy(plannedStart) {
+    title
+    budget
+    forecast
+    plannedStart
+    development {
+      name
+    }
+    owner {
+      name
+    }
+  }
+}
+
+view PackagesAwaitingAward {
+  TradePackage @where(status == "Negotiation") @orderBy(plannedStart) {
+    title
+    awardValue
+    recommendedContractor {
+      name
+    }
+    owner {
+      name
+    }
+    development {
+      name
+    }
+  }
+}
+
+view DraftBuyerUpdates {
+  BuyerUpdate @where((status == "Draft") || (status == "Changes Requested")) @orderBy(periodEnding) {
+    label
+    status
+    periodEnding
+    author {
+      name
+    }
+    reviewer {
+      name
+    }
+    sale {
+      unit {
+        address
+      }
+    }
+  }
+}
+
+view BuyerUpdatesAwaitingReview {
+  BuyerUpdate @where(status == "Awaiting Review") @orderBy(submittedAt) {
+    label
+    submittedAt
+    reviewer {
+      name
+    }
+    sale {
+      buyer {
+        name
+      }
+      unit {
+        address
+      }
+    }
+  }
+}
+
+view ApprovedBuyerUpdates {
+  BuyerUpdate @where(status == "Approved") @orderBy(approvedAt) {
+    label
+    approvedAt
+    sale {
+      buyer {
+        name
+      }
+      unit {
+        address
+      }
+    }
+  }
+}
+
+view DelayedStages {
+  DevelopmentStage @where(status == "Delayed") @orderBy(plannedFinish) {
+    label
+    plannedFinish
+    owner {
+      name
+    }
+    development {
+      name
+    }
+  }
+}
+
+view ActiveStages {
+  DevelopmentStage @where(status == "In Progress") @orderBy(plannedFinish) {
+    label
+    plannedFinish
+    owner {
+      name
+    }
+    development {
+      name
+    }
+  }
+}
+
+"""Each development stage as a bar from its planned start to its planned finish.
+Dragging a bar moves both dates by the same days, through
+`updateDevelopmentStage`."""
+view StageCalendar @layout("calendar", date: plannedStart, end: plannedFinish) {
+  DevelopmentStage @orderBy(plannedStart) {
+    label
+    status
+    plannedStart
+    plannedFinish
+    owner {
+      name
+    }
+    development {
+      name
+    }
+  }
+}
+
+view ScheduledInspections {
+  QualityInspection @where(status == "Scheduled") @orderBy(inspectedAt) {
+    label
+    inspectedAt
+    inspector {
+      name
+    }
+    development {
+      name
+    }
+  }
+}
+
+view InspectionsNeedingAttention {
+  QualityInspection @where((status == "Fail") || (status == "Conditional")) @orderBy(inspectedAt) {
+    label
+    status
+    inspectedAt
+    inspector {
+      name
+    }
+    development {
+      name
+    }
+  }
+}
+
+view UnassignedDefects {
+  Defect @where((assignedTo == null) && (status != "Closed")) @orderBy(dueAt) {
+    title
+    status
+    dueAt
+    assignedTo {
+      name
+    }
+    resolutionSummary
+  }
+}
+
+view InProgressDefects {
+  Defect @where(status == "In Progress") @orderBy(dueAt) {
+    title
+    status
+    dueAt
+    assignedTo {
+      name
+    }
+    resolutionSummary
+  }
+}
+
+view ReviewDefects {
+  Defect @where(status == "Ready for Review") @orderBy(dueAt) {
+    title
+    status
+    dueAt
+    assignedTo {
+      name
+    }
+    resolutionSummary
+  }
+}
+
+view StageProgramme @layout("timeline", start: plannedStart, end: plannedFinish, zoom: "quarter") {
+  DevelopmentStage @orderBy(plannedStart) {
+    label
+    development {
+      name
+    }
+    status
+    plannedStart
+    plannedFinish
+    owner {
+      name
+    }
+  }
+}
+
+view TradeProgramme @layout("timeline", start: plannedStart, end: plannedFinish, zoom: "quarter") {
+  TradePackage @orderBy(plannedStart) {
+    title
+    development {
+      name
+    }
+    status
+    plannedStart
+    plannedFinish
+    owner {
+      name
+    }
+  }
+}
+
+view MilestoneForecast @layout("timeline", start: forecastDate, zoom: "quarter") {
+  ProgrammeMilestone @orderBy(forecastDate) {
+    name
+    development {
+      name
+    }
+    status
+    forecastDate
+    plannedDate
+  }
+}
