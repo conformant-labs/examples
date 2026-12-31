@@ -10,14 +10,16 @@ person setting up a workspace or an assistant helping one.
 <!-- examples -->
 | Example | What it models | Size |
 | --- | --- | --- |
-| [Software team issues](software-company/) | Issues and projects for a small software team. The smallest example: start here. | 2 models, 5 actions, 0 views, 1 role |
-| [Construction progress billing](progress/) | Contracts, progress claims, payment schedules and variations for a commercial subcontractor. | 24 models, 71 actions, 10 views, 9 roles |
-| [Steel coating operations](small-fabricator/) | Customers, coating jobs, production stages, quality checks and dispatch for a steel coating business. | 19 models, 128 actions, 10 views, 8 roles |
-| [Residential builder operations](small-residential-builder/) | Projects, trades, procurement, scheduling, defects and client handover for a principal contractor. | 25 models, 47 actions, 23 views, 6 roles |
-| [Townhouse development and construction](design-build-developer/) | Feasibility, procurement, supplier claims, purchaser updates and rectification review for a developer that builds its own projects. | 31 models, 86 actions, 35 views, 10 roles |
+| [Software team issues](schemas/software-company/) | Issues and projects for a small software team. The smallest example: start here. | 2 models, 5 actions, 0 views, 1 role |
+| [Construction progress billing](schemas/progress/) | Contracts, progress claims, payment schedules and variations for a commercial subcontractor. | 24 models, 71 actions, 10 views, 9 roles |
+| [Head contractor variations](schemas/variations/) | Client instructions, competing trade quotes and variation submissions for a head contractor, with a portal view for subcontractors. | 8 models, 31 actions, 9 views, 4 roles |
+| [Steel coating operations](schemas/small-fabricator/) | Customers, coating jobs, production stages, quality checks and dispatch for a steel coating business. | 19 models, 128 actions, 10 views, 8 roles |
+| [Residential builder operations](schemas/small-residential-builder/) | Projects, trades, procurement, scheduling, defects and client handover for a principal contractor. | 25 models, 47 actions, 23 views, 6 roles |
+| [Townhouse development and construction](schemas/design-build-developer/) | Feasibility, procurement, supplier claims, purchaser updates and rectification review for a developer that builds its own projects. | 31 models, 86 actions, 35 views, 10 roles |
 <!-- /examples -->
 
-Each folder holds the schema and a README listing its roles, models and views.
+Each folder under [`schemas/`](schemas/) holds the schema and a README listing
+its roles, models and views.
 
 ## Using an example
 
@@ -40,7 +42,8 @@ An assistant connected to a workspace
 changes its schema with the workspace's own tools. Use these files as worked
 examples of the language:
 
-- Start with [`software-company`](software-company/schema.plato): two models,
+- Start with [`software-company`](schemas/software-company/schema.plato): two
+  models,
   one role, a lifecycle and its actions.
 - Model the business's own records and words, not these. An example shows how
   to write a lifecycle, a read rule or a view; it is not a template for

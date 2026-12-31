@@ -1,0 +1,501 @@
+scalar AUD = Currency(format: "$1,000.00")
+
+# Roles are independent relay memberships, granted separately from business records.
+# Combine roles for staff who cover several responsibilities. Auditor grants reads only.
+
+"""Maintains project and subcontractor contact details."""
+role OfficeAdmin
+
+"""Prepares instructions, competing prices and draft submissions."""
+role QuantitySurveyor
+
+"""Signs off client submissions and resolves commercial outcomes."""
+role CommercialManager
+
+"""Reads the variation register without changing it."""
+role Auditor
+
+model Project {
+  @comments
+  @icon("building")
+
+  """The client's reviewers of this project's submissions."""
+  role ClientReviewer managed by CommercialManager
+
+  fields {
+    name String
+    client String
+    """Business-day calendar used by the QS when entering request deadlines."""
+    businessDayCalendar String
+  }
+
+  actions {
+    create createProject(id, name, client, businessDayCalendar) by OfficeAdmin, CommercialManager
+    update updateProject(id) with (name, client, businessDayCalendar) by OfficeAdmin, CommercialManager
+  }
+
+  reads {
+    OfficeAdmin, CommercialManager, Auditor
+  }
+}
+
+model Subcontractor {
+  @comments
+  @icon("hard-hat")
+
+  """The subcontractor's people, who price the requests sent to them."""
+  role Subcontractor managed by CommercialManager
+
+  fields {
+    name String
+    trade String
+    email String?
+  }
+
+  actions {
+    create createSubcontractor(id, name, trade, email) by OfficeAdmin, QuantitySurveyor
+    update updateSubcontractor(id) with (name, trade, email) by OfficeAdmin, QuantitySurveyor
+  }
+
+  reads {
+    OfficeAdmin, QuantitySurveyor, Auditor
+  }
+}
+
+model ClientInstruction {
+  @comments
+  @icon("inbox")
+  @unique(project, reference)
+
+  fields {
+    reference String
+    title String @title
+    status enum { Open Closed Cancelled }
+    receivedAt DateTime
+    project Project @relation("instructions")
+    procoreUrl String?
+    instructionNotes Document?
+    """The instruction as received: letters, marked-up drawings and site photos."""
+    documents File[]
+    closedAt DateTime?
+    variationCount Int @computed(count(variations))
+  }
+
+  actions {
+    create createClientInstruction(id, project, reference, title, receivedAt, procoreUrl, instructionNotes, documents) by QuantitySurveyor, CommercialManager {
+      status = "Open"
+    }
+    update updateInstruction(id) with (title, procoreUrl, instructionNotes, documents) where (status == "Open") by QuantitySurveyor, CommercialManager
+    """Commercial manager confirms that every resulting variation is resolved."""
+    update closeInstruction(id) where (status == "Open") by CommercialManager {
+      status = "Closed"
+      closedAt = ctx.now
+    }
+    update cancelInstruction(id) where (status == "Open") by CommercialManager {
+      status = "Cancelled"
+    }
+    update reopenInstruction(id) where (status != "Open") by CommercialManager {
+      status = "Open"
+      closedAt = null
+    }
+  }
+
+  reads {
+    QuantitySurveyor, CommercialManager, Auditor
+  }
+}
+
+"""One independently priced scope of a client instruction, with competing subcontractor requests. Pricing and client review can proceed concurrently."""
+model Variation {
+  @comments
+  @icon("file-pen")
+  @unique(instruction, reference)
+
+  fields {
+    reference String
+    title String @title
+    pricingProgress enum { "Not Started" "In Progress" Complete }
+    clientStatus enum { "Not Submitted" "Awaiting Response" "Changes Requested" "Partially Approved" Approved Rejected Withdrawn }
+    owner String
+    instruction ClientInstruction @relation("variations")
+    scopeNotes Document?
+    marginPercent Float
+    selectedRequest PricingRequest?
+    resolvedAt DateTime?
+    resolutionNotes Document?
+
+    """How many subcontractors were asked to price this scope."""
+    requestCount Int @computed(count(requests))
+    """The keenest price received so far, across every competing request."""
+    lowestQuote AUD? @computed(min(requests.price))
+  }
+
+  actions {
+    create createVariation(id, instruction, reference, title, owner, marginPercent, scopeNotes) where ((instruction.status == "Open") && (marginPercent >= 0)) by QuantitySurveyor, CommercialManager {
+      pricingProgress = "Not Started"
+      clientStatus = "Not Submitted"
+    }
+    update updateVariationBrief(id) with (title, owner, scopeNotes) where (resolvedAt == null) by QuantitySurveyor, CommercialManager
+    update startPricing(id) where ((resolvedAt == null) && (pricingProgress == "Not Started")) by QuantitySurveyor, CommercialManager {
+      pricingProgress = "In Progress"
+    }
+    """Select one competing subcontractor quote for this scope."""
+    update selectQuote(id) with (selectedRequest) where ((resolvedAt == null) && (pricingProgress == "In Progress")) by QuantitySurveyor, CommercialManager
+    update completePricing(id) where (((((((((resolvedAt == null) && (pricingProgress == "In Progress")) && (selectedRequest != null)) && (selectedRequest.variation == id)) && (selectedRequest.status == "Quote Received")) && (selectedRequest.price != null)) && (selectedRequest.revision > 0)) && (selectedRequest.receivedAt != null)) && (selectedRequest.quoteUrl != null)) by QuantitySurveyor, CommercialManager {
+      pricingProgress = "Complete"
+    }
+    update reopenPricing(id) where ((resolvedAt == null) && (pricingProgress == "Complete")) by QuantitySurveyor, CommercialManager {
+      pricingProgress = "In Progress"
+    }
+    """Manual overall client position; approval of a partial submission does not resolve the variation."""
+    update recordClientStatus(id) with (clientStatus) where (resolvedAt == null) by CommercialManager
+    update resolveVariation(id) with (resolutionNotes) where ((resolvedAt == null) && ((((clientStatus == "Approved") || (clientStatus == "Partially Approved")) || (clientStatus == "Rejected")) || (clientStatus == "Withdrawn"))) by CommercialManager {
+      resolvedAt = ctx.now
+    }
+    update reopenVariation(id) where (resolvedAt != null) by CommercialManager {
+      resolvedAt = null
+      clientStatus = "Changes Requested"
+    }
+  }
+
+  reads {
+    QuantitySurveyor, CommercialManager, Auditor
+  }
+}
+
+model PricingRequest {
+  @comments
+  @icon("calculator")
+  @id(variation, subcontractor)
+
+  fields {
+    variation Variation @relation("requests")
+    subcontractor Subcontractor
+    title String
+    status enum { Draft "Awaiting Quote" "Quote Received" Declined Cancelled }
+    sentAt DateTime?
+    """Enter a date no later than 15 business days after sending, using the project calendar."""
+    dueDate Date
+    price AUD?
+    revision Int?
+    receivedAt DateTime?
+    quoteUrl String?
+    emailReference String?
+    quoteNotes Document?
+    revisionRequestedAt DateTime?
+    requestNotes Document?
+  }
+
+  actions {
+    create createPricingRequest(id, variation, subcontractor, title, dueDate, requestNotes) where (variation.resolvedAt == null) by QuantitySurveyor {
+      status = "Draft"
+    }
+    update updateRequestDraft(id) with (title, dueDate, requestNotes) where (status == "Draft") by QuantitySurveyor
+    """Records issuance only; does not send email. Confirm the deadline before this action."""
+    update markRequestSent(id) where ((status == "Draft") && (variation.resolvedAt == null)) by QuantitySurveyor {
+      status = "Awaiting Quote"
+      sentAt = ctx.now
+    }
+    """Records the latest quote and receipt together; earlier submitted snapshots remain unchanged."""
+    update recordQuote(id) with (price, revision, receivedAt, quoteUrl, emailReference, quoteNotes) where ((variation.resolvedAt == null) && ((status == "Awaiting Quote") || (status == "Quote Received"))) by QuantitySurveyor, subcontractor.Subcontractor {
+      status = "Quote Received"
+    }
+    update requestQuoteRevision(id) with (requestNotes) where (status == "Quote Received") by QuantitySurveyor {
+      status = "Awaiting Quote"
+      revisionRequestedAt = ctx.now
+    }
+    update recordDecline(id) with (requestNotes) where (status == "Awaiting Quote") by QuantitySurveyor, subcontractor.Subcontractor {
+      status = "Declined"
+    }
+    update cancelRequest(id) where ((status != "Cancelled") && (status != "Declined")) by QuantitySurveyor {
+      status = "Cancelled"
+    }
+  }
+
+  reads {
+    QuantitySurveyor, CommercialManager, Auditor
+  }
+}
+
+"""What a subcontractor sees of a pricing request sent to them: what is asked, by when, and the quote they gave."""
+model PricingRequestPortal derives PricingRequest where (sentAt != null) {
+  @comments
+  @icon("calculator")
+
+  fields {
+    title String = base.title
+    status PricingRequestStatus = base.status
+    sentAt DateTime? = base.sentAt
+    dueDate Date = base.dueDate
+    price AUD? = base.price
+    revision Int? = base.revision
+    receivedAt DateTime? = base.receivedAt
+    quoteUrl String? = base.quoteUrl
+    emailReference String? = base.emailReference
+    quoteNotes Document? = base.quoteNotes
+    revisionRequestedAt DateTime? = base.revisionRequestedAt
+    requestNotes Document? = base.requestNotes
+  }
+
+  reads {
+    base.subcontractor.Subcontractor
+  }
+}
+
+"""One submission version with a frozen snapshot of the selected subcontractor quote and its latest client response."""
+model Submission {
+  @comments
+  @icon("send")
+  @unique(variation, revision)
+
+  fields {
+    title String
+    status enum { Draft "Awaiting Response" "Changes Requested" "Partially Approved" Approved Rejected Withdrawn }
+    """What this version puts to the client: the frozen cost plus its margin."""
+    submittedTotal AUD @computed(costSubtotal + round((costSubtotal * marginPercent) / 100))
+    partial Boolean
+    revision Int
+    variation Variation @relation("submissions")
+    supersedes Submission?
+    outstandingScope Document?
+    recipient String
+    costSubtotal AUD
+    marginPercent Float
+    """Margin on the snapshotted quote, derived from the frozen cost and this version's margin."""
+    marginAmount AUD @computed(round((costSubtotal * marginPercent) / 100))
+    coverLetter Document
+    coverLetterUrl String?
+    """The submission exactly as it was sent to the client."""
+    sentCopy File?
+    """Public total frozen at issuance so client reads need no access to private cost or margin inputs."""
+    issuedTotal AUD?
+    submittedAt DateTime?
+    sourceRequest PricingRequest
+    quotedSubcontractor Subcontractor
+    quoteRevision Int
+    quoteReceivedAt DateTime
+    quoteUrl String
+    responseOutcome enum { "Changes Requested" "Partially Approved" Approved Rejected }?
+    responseReceivedAt DateTime?
+    responseSender String?
+    responseEmailReference String?
+    responseNotes Document?
+    """The client's response as received."""
+    responseDocument File?
+    approvedAmount AUD?
+  }
+
+  actions {
+    create createSubmission(id, variation, title, revision, partial, recipient, marginPercent, coverLetter, coverLetterUrl, outstandingScope) where ((((((((((variation.resolvedAt == null) && (sourceRequest != null)) && (sourceRequest.variation == variation)) && (sourceRequest.status == "Quote Received")) && (sourceRequest.price != null)) && (sourceRequest.revision > 0)) && (sourceRequest.receivedAt != null)) && (sourceRequest.quoteUrl != null)) && (revision > 0)) && (marginPercent >= 0)) by QuantitySurveyor {
+      status = "Draft"
+      sourceRequest = variation.selectedRequest
+      costSubtotal = sourceRequest.price
+      quotedSubcontractor = sourceRequest.subcontractor
+      quoteRevision = sourceRequest.revision
+      quoteReceivedAt = sourceRequest.receivedAt
+      quoteUrl = sourceRequest.quoteUrl
+    }
+    create createSubmissionRevision(id, variation, title, revision, supersedes, partial, recipient, marginPercent, coverLetter, coverLetterUrl, outstandingScope) where (((((((((((variation.resolvedAt == null) && (sourceRequest != null)) && (sourceRequest.variation == variation)) && (sourceRequest.status == "Quote Received")) && (sourceRequest.price != null)) && (sourceRequest.revision > 0)) && (sourceRequest.receivedAt != null)) && (sourceRequest.quoteUrl != null)) && (revision > 0)) && (marginPercent >= 0)) && ((((supersedes != null) && (supersedes.variation == variation)) && (supersedes.revision < revision)) && (supersedes.status != "Draft"))) by QuantitySurveyor {
+      status = "Draft"
+      sourceRequest = variation.selectedRequest
+      costSubtotal = sourceRequest.price
+      quotedSubcontractor = sourceRequest.subcontractor
+      quoteRevision = sourceRequest.revision
+      quoteReceivedAt = sourceRequest.receivedAt
+      quoteUrl = sourceRequest.quoteUrl
+    }
+    update updateSubmissionDraft(id) with (title, partial, recipient, marginPercent, coverLetter, coverLetterUrl, outstandingScope) where ((status == "Draft") && (variation.resolvedAt == null)) by QuantitySurveyor
+    """Commercial manager confirms the QS-prepared quote, margin, cover letter and outstanding scope. Records sending without delivering email."""
+    update markSubmissionSent(id) with (sentCopy) where (((status == "Draft") && (marginPercent >= 0)) && (variation.resolvedAt == null)) by CommercialManager {
+      status = "Awaiting Response"
+      submittedAt = ctx.now
+      issuedTotal = costSubtotal + round((costSubtotal * marginPercent) / 100)
+    }
+    """Record the latest assessment directly on this version; overall variation resolution remains a commercial-manager decision."""
+    update recordClientResponse(id) with (responseOutcome, approvedAmount, responseReceivedAt, responseSender, responseEmailReference, responseNotes, responseDocument) where (((submittedAt != null) && (variation.resolvedAt == null)) && (((status == "Awaiting Response") || (status == "Changes Requested")) || (status == "Partially Approved"))) by CommercialManager, variation.instruction.project.ClientReviewer {
+      status = responseOutcome
+    }
+    update withdrawSubmission(id) where ((((status == "Draft") || (status == "Awaiting Response")) || (status == "Changes Requested")) || (status == "Partially Approved")) by CommercialManager {
+      status = "Withdrawn"
+    }
+  }
+
+  reads {
+    QuantitySurveyor, CommercialManager, Auditor
+  }
+}
+
+"""What a client reviewer sees of a submission put to them: the issued total and the letter, never the cost, margin or quote behind it."""
+model SubmissionPortal derives Submission where (submittedAt != null) {
+  @comments
+  @icon("send")
+
+  fields {
+    title String = base.title
+    status SubmissionStatus = base.status
+    issuedTotal AUD? = base.issuedTotal
+    partial Boolean = base.partial
+    revision Int = base.revision
+    recipient String = base.recipient
+    outstandingScope Document? = base.outstandingScope
+    coverLetter Document = base.coverLetter
+    coverLetterUrl String? = base.coverLetterUrl
+    submittedAt DateTime? = base.submittedAt
+    responseOutcome SubmissionResponseOutcome? = base.responseOutcome
+    responseReceivedAt DateTime? = base.responseReceivedAt
+    responseSender String? = base.responseSender
+    responseEmailReference String? = base.responseEmailReference
+    responseNotes Document? = base.responseNotes
+    approvedAmount AUD? = base.approvedAmount
+  }
+
+  reads {
+    base.variation.instruction.project.ClientReviewer
+  }
+}
+
+# An unconditional rollup belongs on the model as @computed, where it reaches
+# every record's detail screen; a view aggregate adds a column to one tab, and
+# is the only form that can carry a @where.
+view OpenVariations for QuantitySurveyor @layout("kanban", groupBy: pricingProgress) {
+  Variation @where(resolvedAt == null) {
+    reference
+    title
+    pricingProgress
+    owner
+    lowestQuote
+    quotesIn: requests @where(status == "Quote Received") @count
+    clientStatus
+    requestCount
+    instruction {
+      reference
+      title
+    }
+  }
+}
+
+view AwaitingQuotes {
+  PricingRequest @where(status == "Awaiting Quote") @orderBy(dueDate) {
+    title
+    status
+    sentAt
+    dueDate
+    subcontractor {
+      name
+    }
+    variation {
+      reference
+      title
+    }
+  }
+}
+
+"""Pricing requests not yet answered, each on the day its quote is due. A draft
+moves by drag, through `updateRequestDraft`; once a request is sent its due
+date is fixed, and a drag is refused."""
+view QuotesDue @layout("calendar", date: dueDate) {
+  PricingRequest @where((status == "Draft") || (status == "Awaiting Quote")) @orderBy(dueDate) {
+    title
+    status
+    sentAt
+    dueDate
+    subcontractor {
+      name
+    }
+    variation {
+      reference
+      title
+    }
+  }
+}
+
+view AwaitingClientResponse for CommercialManager @layout("table") {
+  Submission @where(status == "Awaiting Response") @orderBy(submittedAt) {
+    title
+    revision
+    partial
+    submittedTotal
+    submittedAt
+    variation {
+      reference
+      title
+    }
+  }
+}
+
+view QuotesForReview for QuantitySurveyor @layout("table") {
+  PricingRequest @where(status == "Quote Received") @orderBy(receivedAt: desc) {
+    title
+    revision
+    receivedAt
+    price
+    subcontractor {
+      name
+    }
+    variation {
+      reference
+      title
+      lowestQuote
+    }
+  }
+}
+
+view OpenInstructions {
+  ClientInstruction @where(status == "Open") @orderBy(receivedAt) {
+    reference
+    title
+    receivedAt
+    variationCount
+    unresolvedVariations: variations @where(resolvedAt == null) @count
+    project {
+      name
+      client
+    }
+  }
+}
+
+view DraftSubmissions {
+  Submission @where(status == "Draft") @orderBy(revision: desc) {
+    title
+    revision
+    partial
+    submittedTotal
+    recipient
+    variation! @where(resolvedAt == null) {
+      reference
+      title
+      owner
+    }
+  }
+}
+
+view ChangesRequested {
+  Submission @where(status == "Changes Requested") @orderBy(responseReceivedAt) {
+    title
+    revision
+    submittedTotal
+    responseReceivedAt
+    responseSender
+    variation! @where(resolvedAt == null) {
+      reference
+      title
+      owner
+    }
+  }
+}
+
+view PartiallyApproved {
+  Submission @where(status == "Partially Approved") @orderBy(responseReceivedAt) {
+    title
+    revision
+    partial
+    submittedTotal
+    approvedAmount
+    responseReceivedAt
+    variation! @where(resolvedAt == null) {
+      reference
+      title
+      owner
+    }
+  }
+}
